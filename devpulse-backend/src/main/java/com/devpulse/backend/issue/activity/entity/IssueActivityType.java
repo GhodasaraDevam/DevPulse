@@ -1,0 +1,26 @@
+package com.devpulse.backend.issue.activity.entity;
+
+/**
+ * Enumerates all recorded issue activity types.
+ */
+public enum IssueActivityType {
+    ISSUE_CREATED,
+    ISSUE_UPDATED,
+    STATUS_CHANGED,
+    PRIORITY_CHANGED,
+    ASSIGNEE_CHANGED,
+    DUE_DATE_CHANGED,
+    LABEL_ADDED,
+    LABEL_REMOVED,
+    COMMENT_ADDED,
+    COMMENT_UPDATED,
+    COMMENT_DELETED,
+    SPRINT_ASSIGNED,
+    SPRINT_REMOVED,
+    ATTACHMENT_ADDED,
+    ATTACHMENT_DELETED,
+    GITHUB_COMMIT_LINKED,
+    GITHUB_PULL_REQUEST_OPENED,
+    GITHUB_PULL_REQUEST_UPDATED,
+    GITHUB_PULL_REQUEST_MERGED
+}

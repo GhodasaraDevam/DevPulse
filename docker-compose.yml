@@ -1,0 +1,54 @@
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: devpulse-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: devpulse
+      POSTGRES_USER: devpulse_user
+      POSTGRES_PASSWORD: devpulse_dev_password
+    ports:
+      - "5433:5432"
+    volumes:
+      - devpulse_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devpulse_user -d devpulse"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: devpulse-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: devpulse_user
+      RABBITMQ_DEFAULT_PASS: devpulse_rabbit_password
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - devpulse_rabbitmq_data:/var/lib/rabbitmq
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: devpulse-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-devpulse_minio_user}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-devpulse_minio_password}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - devpulse_minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  devpulse_postgres_data:
+  devpulse_rabbitmq_data:
+  devpulse_minio_data:
