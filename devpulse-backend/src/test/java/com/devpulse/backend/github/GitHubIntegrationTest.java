@@ -500,6 +500,7 @@ class GitHubIntegrationTest {
         stale.setLockedAt(Instant.now().minusSeconds(gitHubProperties.getWorkerLockTimeoutSeconds() + 30));
         deliveryRepository.saveAndFlush(stale);
 
+        assertThat(webhookWorker.recoverAbandonedProcessingDeliveries()).isEqualTo(1);
         int processedCount = webhookWorker.processNextBatch();
         assertThat(processedCount).isEqualTo(1);
 

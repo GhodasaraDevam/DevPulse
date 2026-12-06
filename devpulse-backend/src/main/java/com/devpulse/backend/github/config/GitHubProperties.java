@@ -26,6 +26,9 @@ public class GitHubProperties {
     @Min(100)
     private long workerPollIntervalMs = 2000;
 
+    @Min(100)
+    private long workerRecoveryIntervalMs = 30000;
+
     @Min(1)
     private int workerMaxAttempts = 5;
 
@@ -82,6 +85,14 @@ public class GitHubProperties {
 
     public void setWorkerPollIntervalMs(long workerPollIntervalMs) {
         this.workerPollIntervalMs = workerPollIntervalMs;
+    }
+
+    public long getWorkerRecoveryIntervalMs() {
+        return workerRecoveryIntervalMs;
+    }
+
+    public void setWorkerRecoveryIntervalMs(long workerRecoveryIntervalMs) {
+        this.workerRecoveryIntervalMs = workerRecoveryIntervalMs;
     }
 
     public int getWorkerMaxAttempts() {

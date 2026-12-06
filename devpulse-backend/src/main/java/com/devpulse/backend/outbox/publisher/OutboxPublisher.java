@@ -62,8 +62,15 @@ public class OutboxPublisher {
         publishPendingBatch();
     }
 
-    public int publishPendingBatch() {
+    @Scheduled(fixedDelayString = "${app.outbox.recovery-interval-ms:30000}")
+    public void scheduledRecovery() {
+        if (!properties.isEnabled()) {
+            return;
+        }
         recoverAbandonedProcessingEvents();
+    }
+
+    public int publishPendingBatch() {
         List<OutboxEvent> claimed = claimNextBatch(properties.getInstanceId());
         int publishedCount = 0;
         for (OutboxEvent event : claimed) {

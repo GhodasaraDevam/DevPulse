@@ -21,6 +21,9 @@ public class OutboxProperties {
     @Min(100)
     private long pollIntervalMs = 2000;
 
+    @Min(100)
+    private long recoveryIntervalMs = 30000;
+
     @Min(1)
     private int maxAttempts = 5;
 
@@ -79,6 +82,14 @@ public class OutboxProperties {
 
     public void setPollIntervalMs(long pollIntervalMs) {
         this.pollIntervalMs = pollIntervalMs;
+    }
+
+    public long getRecoveryIntervalMs() {
+        return recoveryIntervalMs;
+    }
+
+    public void setRecoveryIntervalMs(long recoveryIntervalMs) {
+        this.recoveryIntervalMs = recoveryIntervalMs;
     }
 
     public int getMaxAttempts() {

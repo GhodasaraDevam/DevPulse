@@ -58,8 +58,15 @@ public class GitHubWebhookWorker {
         processNextBatch();
     }
 
-    public int processNextBatch() {
+    @Scheduled(fixedDelayString = "${app.github.worker-recovery-interval-ms:30000}")
+    public void scheduledRecovery() {
+        if (!properties.isWorkerEnabled()) {
+            return;
+        }
         recoverAbandonedProcessingDeliveries();
+    }
+
+    public int processNextBatch() {
         List<GitHubWebhookDelivery> claimed = claimNextBatch(properties.getWorkerInstanceId());
         int processedCount = 0;
         for (GitHubWebhookDelivery delivery : claimed) {
