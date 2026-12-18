@@ -429,6 +429,5 @@ jobs:
 
       - name: Run Trivy filesystem vulnerability scan (HIGH/CRITICAL)
         run: |
-          curl -sSL -o /tmp/trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v0.62.1/trivy_0.62.1_Linux-64bit.tar.gz"
-          mkdir -p /tmp/trivy-bin && tar -xzf /tmp/trivy.tar.gz -C /tmp/trivy-bin
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /tmp/trivy-bin
           /tmp/trivy-bin/trivy fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .

@@ -56,6 +56,7 @@ import org.springframework.web.context.WebApplicationContext;
 
 @SpringBootTest(properties = {
         "app.outbox.enabled=false",
+        "spring.task.scheduling.enabled=false",
         "app.websocket.bridge-enabled=false",
         "app.notification.consumer-enabled=false",
         "app.outbox.exchange=devpulse.test.outbox.events",
