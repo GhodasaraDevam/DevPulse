@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     backend_auth_verify_url: str = ""
     backend_auth_timeout_seconds: float = Field(default=3.0, ge=0.5, le=30.0)
     analytics_admin_api_key: str = ""
+    cors_allowed_origins: str = ""
 
     # Rebuild & Reconciliation
     rebuild_default_batch_size: int = Field(default=500, ge=1, le=5000)
@@ -67,6 +68,10 @@ class Settings(BaseSettings):
     @property
     def routing_keys_list(self) -> list[str]:
         return [k.strip() for k in self.rabbitmq_routing_keys.split(",") if k.strip()]
+
+    @property
+    def cors_allowed_origins_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
 
     @property
     def resolved_primary_database_url(self) -> str:

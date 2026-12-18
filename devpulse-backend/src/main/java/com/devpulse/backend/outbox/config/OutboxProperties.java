@@ -15,6 +15,11 @@ public class OutboxProperties {
 
     private boolean enabled = true;
 
+    private boolean adaptiveIdleBackoffEnabled = false;
+
+    @Min(1000)
+    private long maxIdlePollIntervalMs = 360000;
+
     @Min(1)
     private int batchSize = 50;
 
@@ -244,5 +249,21 @@ public class OutboxProperties {
 
     public long getEffectiveRetentionHours() {
         return Math.max(retentionHours, minimumRetentionHours);
+    }
+
+    public boolean isAdaptiveIdleBackoffEnabled() {
+        return adaptiveIdleBackoffEnabled;
+    }
+
+    public void setAdaptiveIdleBackoffEnabled(boolean adaptiveIdleBackoffEnabled) {
+        this.adaptiveIdleBackoffEnabled = adaptiveIdleBackoffEnabled;
+    }
+
+    public long getMaxIdlePollIntervalMs() {
+        return maxIdlePollIntervalMs;
+    }
+
+    public void setMaxIdlePollIntervalMs(long maxIdlePollIntervalMs) {
+        this.maxIdlePollIntervalMs = maxIdlePollIntervalMs;
     }
 }

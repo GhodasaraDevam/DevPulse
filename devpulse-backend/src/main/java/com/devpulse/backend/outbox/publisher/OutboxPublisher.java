@@ -2,6 +2,7 @@ package com.devpulse.backend.outbox.publisher;
 
 import com.devpulse.backend.outbox.config.OutboxProperties;
 import com.devpulse.backend.outbox.dto.DomainEventEnvelope;
+import com.devpulse.backend.outbox.dto.OutboxEventPersistedSignal;
 import com.devpulse.backend.outbox.entity.OutboxEvent;
 import com.devpulse.backend.outbox.entity.OutboxStatus;
 import com.devpulse.backend.outbox.repository.OutboxEventRepository;
@@ -10,10 +11,15 @@ import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.amqp.core.MessageDeliveryMode;
 import org.springframework.amqp.core.MessageProperties;
@@ -23,6 +29,8 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -36,7 +44,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * Downstream consumers must therefore be idempotent on {@code eventId}.
  */
 @Component
-public class OutboxPublisher {
+public class OutboxPublisher implements DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxPublisher.class);
     private static final int MAX_ERROR_LENGTH = 2000;
@@ -47,6 +55,13 @@ public class OutboxPublisher {
     private final TransactionTemplate transactionTemplate;
     private final Counter publishedCounter;
     private final Counter failedCounter;
+    private final AtomicInteger consecutiveEmptyPolls = new AtomicInteger(0);
+    private final AtomicLong nextPollDueMs = new AtomicLong(0);
+    private final ExecutorService wakeExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "outbox-after-commit-wake");
+        t.setDaemon(true);
+        return t;
+    });
 
     public OutboxPublisher(
             OutboxEventRepository outboxEventRepository,
@@ -77,7 +92,52 @@ public class OutboxPublisher {
         if (!properties.isEnabled()) {
             return;
         }
-        publishPendingBatch();
+        long nowMs = System.currentTimeMillis();
+        if (properties.isAdaptiveIdleBackoffEnabled() && nowMs < nextPollDueMs.get()) {
+            return;
+        }
+        int published = publishPendingBatch();
+        if (properties.isAdaptiveIdleBackoffEnabled()) {
+            if (published > 0) {
+                resetIdleBackoff();
+            } else {
+                int emptyCount = consecutiveEmptyPolls.incrementAndGet();
+                long shift = Math.min(emptyCount - 1, 20);
+                long baseMs = Math.max(properties.getPollIntervalMs(), 100L);
+                long maxMs = Math.max(properties.getMaxIdlePollIntervalMs(), baseMs);
+                long delayMs = Math.min(baseMs << shift, maxMs);
+                nextPollDueMs.set(System.currentTimeMillis() + delayMs);
+            }
+        }
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onOutboxEventCommitted(OutboxEventPersistedSignal signal) {
+        if (!properties.isEnabled() || !properties.isAdaptiveIdleBackoffEnabled()) {
+            return;
+        }
+        resetIdleBackoff();
+        wakeExecutor.execute(() -> {
+            try {
+                publishPendingBatch();
+            } catch (Exception ex) {
+                log.debug("After-commit outbox wakeup deferred to scheduled poll: {}", ex.getMessage());
+            }
+        });
+    }
+
+    public void resetIdleBackoff() {
+        consecutiveEmptyPolls.set(0);
+        nextPollDueMs.set(0);
+    }
+
+    public int getConsecutiveEmptyPolls() {
+        return consecutiveEmptyPolls.get();
+    }
+
+    @Override
+    public void destroy() {
+        wakeExecutor.shutdownNow();
     }
 
     @Scheduled(fixedDelayString = "${app.outbox.recovery-interval-ms:30000}")

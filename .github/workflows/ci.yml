@@ -107,6 +107,7 @@ jobs:
           WS_ALLOWED_ORIGINS: http://localhost:5173
           RATE_LIMIT_AUTH_MAX_REQUESTS: "10000"
           OUTBOX_ENABLED: "false"
+          GITHUB_WORKER_ENABLED: "false"
         run: ./mvnw test -B
 
       - name: Upload backend Surefire test reports
