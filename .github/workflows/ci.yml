@@ -64,10 +64,9 @@ jobs:
         run: |
           docker run --rm --network host postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49 psql \
             "postgresql://devpulse_ci:devpulse_ci_password@localhost:5432/devpulse_ci" \
-            -v ON_ERROR_STOP=1 -c "
-              CREATE USER test_user WITH SUPERUSER PASSWORD 'test_pass';
-              CREATE DATABASE devpulse_isolated_test OWNER test_user;
-            "
+            -v ON_ERROR_STOP=1 \
+            -c "CREATE USER test_user WITH SUPERUSER PASSWORD 'test_pass';" \
+            -c "CREATE DATABASE devpulse_isolated_test OWNER test_user;"
 
       - name: Start ephemeral MinIO container
         run: |
@@ -424,11 +423,7 @@ jobs:
           pip-audit -r requirements.txt
 
       - name: Run Trivy filesystem vulnerability scan (HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@6c175e9c4083a92bbca2f9724c8a5e33bc2d97a5 # v0.30.0
-        with:
-          scan-type: fs
-          scan-ref: .
-          scanners: vuln
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
+        run: |
+          curl -sSL -o /tmp/trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v0.62.1/trivy_0.62.1_Linux-64bit.tar.gz"
+          mkdir -p /tmp/trivy-bin && tar -xzf /tmp/trivy.tar.gz -C /tmp/trivy-bin
+          /tmp/trivy-bin/trivy fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .
