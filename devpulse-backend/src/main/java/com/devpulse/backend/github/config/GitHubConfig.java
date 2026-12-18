@@ -7,7 +7,7 @@ import org.springframework.context.annotation.Configuration;
  * Enables GitHub integration configuration and fails fast when webhook secret is missing.
  */
 @Configuration
-@EnableConfigurationProperties(GitHubProperties.class)
+@EnableConfigurationProperties({GitHubProperties.class, GitHubAppProperties.class})
 public class GitHubConfig {
 
     public GitHubConfig(GitHubProperties properties) {

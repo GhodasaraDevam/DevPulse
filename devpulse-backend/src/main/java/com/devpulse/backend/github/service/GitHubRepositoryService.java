@@ -1,11 +1,14 @@
 package com.devpulse.backend.github.service;
 
+import com.devpulse.backend.github.config.GitHubAppProperties;
 import com.devpulse.backend.github.dto.ConnectGitHubRepositoryRequest;
 import com.devpulse.backend.github.dto.GitHubRepositoryResponse;
 import com.devpulse.backend.github.entity.GitHubRepositoryConnection;
 import com.devpulse.backend.github.exception.GitHubRepositoryConflictException;
 import com.devpulse.backend.github.exception.GitHubRepositoryNotFoundException;
+import com.devpulse.backend.github.exception.InvalidGitHubRepositoryException;
 import com.devpulse.backend.github.repository.GitHubRepositoryConnectionRepository;
+import com.devpulse.backend.github.validation.GitHubUrlValidator;
 import com.devpulse.backend.outbox.dto.DomainEventTypes;
 import com.devpulse.backend.outbox.service.OutboxEventService;
 import com.devpulse.backend.project.entity.Project;
@@ -34,17 +37,20 @@ public class GitHubRepositoryService {
     private final ProjectRepository projectRepository;
     private final WorkspaceAuthorizationService authorizationService;
     private final OutboxEventService outboxEventService;
+    private final GitHubAppProperties appProperties;
 
     public GitHubRepositoryService(
             GitHubRepositoryConnectionRepository connectionRepository,
             ProjectRepository projectRepository,
             WorkspaceAuthorizationService authorizationService,
-            OutboxEventService outboxEventService
+            OutboxEventService outboxEventService,
+            GitHubAppProperties appProperties
     ) {
         this.connectionRepository = connectionRepository;
         this.projectRepository = projectRepository;
         this.authorizationService = authorizationService;
         this.outboxEventService = outboxEventService;
+        this.appProperties = appProperties;
     }
 
     @Transactional
@@ -55,6 +61,14 @@ public class GitHubRepositoryService {
             ConnectGitHubRepositoryRequest request
     ) {
         authorizationService.requireRole(workspaceId, actorUserId, WorkspaceRole.ADMIN, WorkspaceRole.MAINTAINER);
+        if (!appProperties.isManualConnectionEnabled()) {
+            throw new GitHubRepositoryConflictException("Manual GitHub repository connections are disabled");
+        }
+        if (!GitHubUrlValidator.isRepositoryUrlConsistent(
+                request.htmlUrl(), request.ownerLogin(), request.repositoryName())) {
+            throw new InvalidGitHubRepositoryException(
+                    "HTML URL owner and repository name must match ownerLogin and repositoryName");
+        }
         Project project = verifyAndGetProject(workspaceId, projectId);
 
         if (connectionRepository.existsByProjectId(projectId)) {
@@ -121,6 +135,9 @@ public class GitHubRepositoryService {
     @Transactional
     public void disconnectRepository(UUID workspaceId, UUID projectId, UUID actorUserId) {
         authorizationService.requireRole(workspaceId, actorUserId, WorkspaceRole.ADMIN, WorkspaceRole.MAINTAINER);
+        if (!appProperties.isManualConnectionEnabled()) {
+            throw new GitHubRepositoryConflictException("Manual GitHub repository connections are disabled");
+        }
         verifyAndGetProject(workspaceId, projectId);
 
         GitHubRepositoryConnection connection = connectionRepository.findByProjectId(projectId)
@@ -164,6 +181,7 @@ public class GitHubRepositoryService {
                 connection.getHtmlUrl(),
                 connection.getDefaultBranch(),
                 connection.getInstallationId(),
+                connection.getConnectionMode(),
                 connection.isActive(),
                 connection.getCreatedAt(),
                 connection.getUpdatedAt()

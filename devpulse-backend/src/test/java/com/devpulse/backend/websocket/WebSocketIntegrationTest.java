@@ -62,7 +62,16 @@ import org.springframework.web.socket.messaging.WebSocketStompClient;
 
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"app.outbox.enabled=false", "app.websocket.bridge-enabled=true"}
+        properties = {
+                "app.outbox.enabled=false",
+                "app.websocket.bridge-enabled=true",
+                "app.notification.consumer-enabled=false",
+                "app.outbox.exchange=devpulse.test.ws.events",
+                "app.outbox.queue=devpulse.test.ws.queue",
+                "app.outbox.dead-letter-exchange=devpulse.test.ws.dlx",
+                "app.outbox.dead-letter-queue=devpulse.test.ws.dlq",
+                "app.notification.queue=devpulse.test.ws.notifications.queue"
+        }
 )
 @ActiveProfiles("dev")
 class WebSocketIntegrationTest {

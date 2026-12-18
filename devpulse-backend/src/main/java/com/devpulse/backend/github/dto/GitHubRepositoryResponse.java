@@ -1,5 +1,6 @@
 package com.devpulse.backend.github.dto;
 
+import com.devpulse.backend.github.entity.GitHubConnectionMode;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -17,6 +18,7 @@ public record GitHubRepositoryResponse(
         String htmlUrl,
         String defaultBranch,
         Long installationId,
+        GitHubConnectionMode connectionMode,
         boolean active,
         Instant createdAt,
         Instant updatedAt

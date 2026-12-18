@@ -1,5 +1,7 @@
 package com.devpulse.backend.project.service;
 
+import com.devpulse.backend.issue.attachment.repository.IssueAttachmentRepository;
+import com.devpulse.backend.issue.attachment.repository.StorageCleanupTaskRepository;
 import com.devpulse.backend.outbox.dto.DomainEventTypes;
 import com.devpulse.backend.outbox.service.OutboxEventService;
 import com.devpulse.backend.project.dto.CreateProjectRequest;
@@ -13,11 +15,16 @@ import com.devpulse.backend.project.repository.ProjectRepository;
 import com.devpulse.backend.workspace.entity.WorkspaceMember;
 import com.devpulse.backend.workspace.entity.WorkspaceRole;
 import com.devpulse.backend.workspace.service.WorkspaceAuthorizationService;
+import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -33,15 +40,21 @@ public class ProjectService {
     private final ProjectRepository projectRepository;
     private final WorkspaceAuthorizationService authorizationService;
     private final OutboxEventService outboxEventService;
+    private final IssueAttachmentRepository issueAttachmentRepository;
+    private final StorageCleanupTaskRepository storageCleanupTaskRepository;
 
     public ProjectService(
             ProjectRepository projectRepository,
             WorkspaceAuthorizationService authorizationService,
-            OutboxEventService outboxEventService
+            OutboxEventService outboxEventService,
+            IssueAttachmentRepository issueAttachmentRepository,
+            StorageCleanupTaskRepository storageCleanupTaskRepository
     ) {
         this.projectRepository = projectRepository;
         this.authorizationService = authorizationService;
         this.outboxEventService = outboxEventService;
+        this.issueAttachmentRepository = issueAttachmentRepository;
+        this.storageCleanupTaskRepository = storageCleanupTaskRepository;
     }
 
     @Transactional
@@ -215,8 +228,19 @@ public class ProjectService {
                 WorkspaceRole.MAINTAINER
         );
 
-        Project project = projectRepository.findByIdAndWorkspaceId(projectId, workspaceId)
+        Project project = projectRepository.findByIdAndWorkspaceIdForUpdate(projectId, workspaceId)
                 .orElseThrow(() -> new ProjectNotFoundException("Project not found"));
+
+        List<String> attachmentStorageKeys = issueAttachmentRepository.findStorageKeysByProjectId(projectId);
+        if (!attachmentStorageKeys.isEmpty()) {
+            Set<String> uniqueStorageKeys = attachmentStorageKeys.stream()
+                    .filter(key -> key != null && !key.isBlank())
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            Instant now = Instant.now();
+            for (String storageKey : uniqueStorageKeys) {
+                storageCleanupTaskRepository.insertIgnoreConflict(workspaceId, projectId, storageKey, now);
+            }
+        }
 
         Map<String, Object> eventPayload = new LinkedHashMap<>();
         eventPayload.put("projectId", project.getId().toString());

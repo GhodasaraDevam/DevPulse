@@ -1,8 +1,22 @@
+from contextvars import ContextVar
 import json
 import logging
+import re
 import sys
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
+
+request_id_var: ContextVar[str] = ContextVar("request_id", default="")
+_VALID_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def normalize_request_id(raw: str | None) -> str:
+    if raw is not None:
+        trimmed = raw.strip()
+        if _VALID_REQUEST_ID_RE.match(trimmed):
+            return trimmed
+    return uuid4().hex
 
 
 class JsonFormatter(logging.Formatter):
@@ -41,6 +55,9 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
+        req_id = request_id_var.get()
+        if req_id:
+            payload["request_id"] = req_id
         for key, value in record.__dict__.items():
             if key not in self._STANDARD_ATTRS and not key.startswith("_"):
                 payload[key] = value

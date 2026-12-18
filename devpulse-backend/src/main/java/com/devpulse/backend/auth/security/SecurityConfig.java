@@ -1,6 +1,8 @@
 package com.devpulse.backend.auth.security;
 
+import com.devpulse.backend.config.RequestCorrelationFilter;
 import com.devpulse.backend.user.repository.UserRepository;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -26,7 +28,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  */
 @Configuration
 @EnableWebSecurity
-@EnableConfigurationProperties(AuthProperties.class)
+@EnableConfigurationProperties({AuthProperties.class, RateLimitProperties.class})
 public class SecurityConfig {
 
     @Bean
@@ -34,6 +36,9 @@ public class SecurityConfig {
             HttpSecurity http,
             JwtDecoder jwtDecoder,
             AuthProperties authProperties,
+            RateLimitProperties rateLimitProperties,
+            PostgresRateLimiterService rateLimiterService,
+            MeterRegistry meterRegistry,
             UserRepository userRepository,
             RestAuthenticationEntryPoint authenticationEntryPoint,
             RestAccessDeniedHandler accessDeniedHandler
@@ -55,7 +60,7 @@ public class SecurityConfig {
                                 "/api/v1/auth/logout",
                                 "/api/v1/webhooks/github"
                         ).permitAll()
-                        .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
+                        .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/prometheus").permitAll()
                         .requestMatchers("/ws").permitAll()
                         .anyRequest().authenticated()
                 )
@@ -63,6 +68,11 @@ public class SecurityConfig {
                         .jwt(jwt -> jwt.decoder(jwtDecoder))
                         .authenticationEntryPoint(authenticationEntryPoint)
                 )
+                .addFilterBefore(
+                        new RateLimitFilter(rateLimiterService, rateLimitProperties, meterRegistry),
+                        BearerTokenAuthenticationFilter.class
+                )
+                .addFilterBefore(new RequestCorrelationFilter(), RateLimitFilter.class)
                 .addFilterBefore(new CookieCsrfOriginFilter(authProperties), BearerTokenAuthenticationFilter.class)
                 .addFilterAfter(new ActiveUserJwtFilter(userRepository, authenticationEntryPoint), BearerTokenAuthenticationFilter.class)
                 .build();

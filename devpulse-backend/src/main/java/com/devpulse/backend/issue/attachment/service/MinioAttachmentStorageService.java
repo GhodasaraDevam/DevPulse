@@ -3,8 +3,10 @@ package com.devpulse.backend.issue.attachment.service;
 import com.devpulse.backend.issue.attachment.config.AttachmentProperties;
 import jakarta.annotation.PostConstruct;
 import java.io.InputStream;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -14,6 +16,8 @@ import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadBucketRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
@@ -29,10 +33,21 @@ public class MinioAttachmentStorageService implements AttachmentStorageService {
 
     private final S3Client s3Client;
     private final String bucket;
+    private final StorageCleanupMetrics metrics;
 
     public MinioAttachmentStorageService(S3Client s3Client, AttachmentProperties properties) {
+        this(s3Client, properties, null);
+    }
+
+    @Autowired
+    public MinioAttachmentStorageService(
+            S3Client s3Client,
+            AttachmentProperties properties,
+            StorageCleanupMetrics metrics
+    ) {
         this.s3Client = s3Client;
         this.bucket = properties.getBucket().trim();
+        this.metrics = metrics;
     }
 
     @PostConstruct
@@ -81,6 +96,7 @@ public class MinioAttachmentStorageService implements AttachmentStorageService {
                     .build();
             s3Client.putObject(request, RequestBody.fromInputStream(content, contentLength));
         } catch (SdkException ex) {
+            recordError("store");
             log.error("Failed to store object '{}' in bucket '{}'", storageKey, bucket, ex);
             throw new AttachmentStorageException("Failed to store attachment", ex);
         }
@@ -103,6 +119,7 @@ public class MinioAttachmentStorageService implements AttachmentStorageService {
             log.error("Failed to download object '{}' from bucket '{}'", storageKey, bucket, ex);
             throw new AttachmentStorageException("Failed to retrieve attachment", ex);
         } catch (SdkException ex) {
+            recordError("download");
             log.error("Failed to download object '{}' from bucket '{}'", storageKey, bucket, ex);
             throw new AttachmentStorageException("Failed to retrieve attachment", ex);
         }
@@ -117,6 +134,7 @@ public class MinioAttachmentStorageService implements AttachmentStorageService {
                     .build();
             s3Client.deleteObject(request);
         } catch (SdkException ex) {
+            recordError("delete");
             log.error("Failed to delete object '{}' from bucket '{}'", storageKey, bucket, ex);
             throw new AttachmentStorageException("Failed to delete attachment", ex);
         }
@@ -137,11 +155,41 @@ public class MinioAttachmentStorageService implements AttachmentStorageService {
             if (ex.statusCode() == 404) {
                 return false;
             }
+            recordError("exists");
             log.error("Failed to check existence of object '{}' in bucket '{}'", storageKey, bucket, ex);
             throw new AttachmentStorageException("Failed to verify attachment", ex);
         } catch (SdkException ex) {
+            recordError("exists");
             log.error("Failed to check existence of object '{}' in bucket '{}'", storageKey, bucket, ex);
             throw new AttachmentStorageException("Failed to verify attachment", ex);
+        }
+    }
+
+    @Override
+    public StoredObjectPage listObjects(String continuationToken, int maxKeys) {
+        int boundedMaxKeys = Math.min(Math.max(maxKeys, 1), 200);
+        try {
+            ListObjectsV2Request.Builder builder = ListObjectsV2Request.builder()
+                    .bucket(bucket)
+                    .maxKeys(boundedMaxKeys);
+            if (continuationToken != null && !continuationToken.isBlank()) {
+                builder.continuationToken(continuationToken.trim());
+            }
+            ListObjectsV2Response response = s3Client.listObjectsV2(builder.build());
+            List<StoredObjectSummary> items = response.contents().stream()
+                    .map(obj -> new StoredObjectSummary(obj.key(), obj.size(), obj.lastModified()))
+                    .toList();
+            return new StoredObjectPage(items, Boolean.TRUE.equals(response.isTruncated()), response.nextContinuationToken());
+        } catch (SdkException ex) {
+            recordError("list");
+            log.error("Failed to list objects in bucket '{}'", bucket, ex);
+            throw new AttachmentStorageException("Failed to list attachment storage objects", ex);
+        }
+    }
+
+    private void recordError(String operation) {
+        if (metrics != null) {
+            metrics.recordMinioError(operation);
         }
     }
 }

@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -57,6 +58,7 @@ public interface GitHubWebhookDeliveryRepository extends JpaRepository<GitHubWeb
                 d.status = :status,
                 d.nextAttemptAt = :nextAttemptAt,
                 d.lastError = :lastError,
+                d.lastFailedAt = :lastFailedAt,
                 d.lockedAt = null,
                 d.lockedBy = null,
                 d.claimToken = null
@@ -70,6 +72,35 @@ public interface GitHubWebhookDeliveryRepository extends JpaRepository<GitHubWeb
             @Param("attempts") int attempts,
             @Param("status") WebhookDeliveryStatus status,
             @Param("nextAttemptAt") Instant nextAttemptAt,
-            @Param("lastError") String lastError
+            @Param("lastError") String lastError,
+            @Param("lastFailedAt") Instant lastFailedAt
+    );
+
+    @Query("""
+            SELECT d.status, COUNT(d)
+            FROM GitHubWebhookDelivery d
+            WHERE d.repositoryId = :repositoryId
+            GROUP BY d.status
+            """)
+    List<Object[]> countByStatusForRepository(@Param("repositoryId") long repositoryId);
+
+    @Query("""
+            SELECT MAX(d.receivedAt),
+                   MAX(CASE WHEN d.status = com.devpulse.backend.github.entity.WebhookDeliveryStatus.PROCESSED THEN d.processedAt ELSE null END)
+            FROM GitHubWebhookDelivery d
+            WHERE d.repositoryId = :repositoryId
+            """)
+    List<Object[]> findTimestampsForRepository(@Param("repositoryId") long repositoryId);
+
+    @Query("""
+            SELECT d
+            FROM GitHubWebhookDelivery d
+            WHERE d.repositoryId = :repositoryId
+              AND d.status = com.devpulse.backend.github.entity.WebhookDeliveryStatus.FAILED
+            ORDER BY COALESCE(d.lastFailedAt, d.receivedAt) DESC, d.receivedAt DESC
+            """)
+    List<GitHubWebhookDelivery> findRecentFailedDeliveries(
+            @Param("repositoryId") long repositoryId,
+            Pageable pageable
     );
 }

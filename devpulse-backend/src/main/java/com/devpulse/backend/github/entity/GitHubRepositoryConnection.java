@@ -3,6 +3,8 @@ package com.devpulse.backend.github.entity;
 import com.devpulse.backend.project.entity.Project;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -51,6 +53,14 @@ public class GitHubRepositoryConnection {
 
     @Column(name = "installation_id")
     private Long installationId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "connection_mode", nullable = false, length = 20)
+    private GitHubConnectionMode connectionMode = GitHubConnectionMode.MANUAL;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "app_installation_id")
+    private GitHubInstallation appInstallation;
 
     @Column(name = "active", nullable = false)
     private boolean active = true;
@@ -136,8 +146,28 @@ public class GitHubRepositoryConnection {
         return installationId;
     }
 
+    public GitHubConnectionMode getConnectionMode() {
+        return connectionMode;
+    }
+
+    public void setConnectionMode(GitHubConnectionMode connectionMode) {
+        this.connectionMode = connectionMode;
+    }
+
+    public GitHubInstallation getAppInstallation() {
+        return appInstallation;
+    }
+
+    public void setAppInstallation(GitHubInstallation appInstallation) {
+        this.appInstallation = appInstallation;
+    }
+
     public boolean isActive() {
         return active;
+    }
+
+    public void setActive(boolean active) {
+        this.active = active;
     }
 
     public Instant getCreatedAt() {

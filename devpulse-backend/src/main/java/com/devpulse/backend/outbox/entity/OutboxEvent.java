@@ -33,6 +33,9 @@ public class OutboxEvent {
     @Column(name = "aggregate_id", nullable = false, updatable = false)
     private UUID aggregateId;
 
+    @Column(name = "aggregate_sequence", updatable = false)
+    private Long aggregateSequence;
+
     @Column(name = "event_type", nullable = false, updatable = false, length = 150)
     private String eventType;
 
@@ -82,8 +85,21 @@ public class OutboxEvent {
             Map<String, Object> payload,
             Instant occurredAt
     ) {
+        this(aggregateType, aggregateId, null, eventType, eventVersion, payload, occurredAt);
+    }
+
+    public OutboxEvent(
+            String aggregateType,
+            UUID aggregateId,
+            Long aggregateSequence,
+            String eventType,
+            int eventVersion,
+            Map<String, Object> payload,
+            Instant occurredAt
+    ) {
         this.aggregateType = aggregateType;
         this.aggregateId = aggregateId;
+        this.aggregateSequence = aggregateSequence;
         this.eventType = eventType;
         this.eventVersion = eventVersion;
         this.payload = payload;
@@ -115,6 +131,10 @@ public class OutboxEvent {
 
     public UUID getAggregateId() {
         return aggregateId;
+    }
+
+    public Long getAggregateSequence() {
+        return aggregateSequence;
     }
 
     public String getEventType() {

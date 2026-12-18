@@ -60,6 +60,20 @@ public class OutboxProperties {
     @NotBlank
     private String deadLetterRoutingKey = "devpulse.dead-letter";
 
+    private boolean retentionEnabled = true;
+
+    @Min(1000)
+    private long retentionIntervalMs = 3600000;
+
+    @Min(1)
+    private long retentionHours = 168;
+
+    @Min(24)
+    private long minimumRetentionHours = 24;
+
+    @Min(1)
+    private int retentionBatchSize = 500;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -186,5 +200,49 @@ public class OutboxProperties {
 
     public void setDeadLetterRoutingKey(String deadLetterRoutingKey) {
         this.deadLetterRoutingKey = deadLetterRoutingKey;
+    }
+
+    public boolean isRetentionEnabled() {
+        return retentionEnabled;
+    }
+
+    public void setRetentionEnabled(boolean retentionEnabled) {
+        this.retentionEnabled = retentionEnabled;
+    }
+
+    public long getRetentionIntervalMs() {
+        return retentionIntervalMs;
+    }
+
+    public void setRetentionIntervalMs(long retentionIntervalMs) {
+        this.retentionIntervalMs = retentionIntervalMs;
+    }
+
+    public long getRetentionHours() {
+        return retentionHours;
+    }
+
+    public void setRetentionHours(long retentionHours) {
+        this.retentionHours = retentionHours;
+    }
+
+    public long getMinimumRetentionHours() {
+        return minimumRetentionHours;
+    }
+
+    public void setMinimumRetentionHours(long minimumRetentionHours) {
+        this.minimumRetentionHours = minimumRetentionHours;
+    }
+
+    public int getRetentionBatchSize() {
+        return retentionBatchSize;
+    }
+
+    public void setRetentionBatchSize(int retentionBatchSize) {
+        this.retentionBatchSize = retentionBatchSize;
+    }
+
+    public long getEffectiveRetentionHours() {
+        return Math.max(retentionHours, minimumRetentionHours);
     }
 }

@@ -2,6 +2,8 @@ package com.devpulse.backend.issue.service;
 
 import com.devpulse.backend.issue.activity.entity.IssueActivityType;
 import com.devpulse.backend.issue.activity.service.IssueActivityService;
+import com.devpulse.backend.issue.attachment.repository.IssueAttachmentRepository;
+import com.devpulse.backend.issue.attachment.repository.StorageCleanupTaskRepository;
 import com.devpulse.backend.issue.dto.CreateIssueRequest;
 import com.devpulse.backend.issue.dto.IssueLabelResponse;
 import com.devpulse.backend.issue.dto.IssuePageResponse;
@@ -31,6 +33,7 @@ import com.devpulse.backend.workspace.service.WorkspaceAuthorizationService;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -69,6 +72,8 @@ public class IssueService {
     private final IssueKeyGeneratorService keyGeneratorService;
     private final IssueActivityService activityService;
     private final OutboxEventService outboxEventService;
+    private final IssueAttachmentRepository issueAttachmentRepository;
+    private final StorageCleanupTaskRepository storageCleanupTaskRepository;
 
     public IssueService(
             IssueRepository issueRepository,
@@ -79,7 +84,9 @@ public class IssueService {
             WorkspaceAuthorizationService authorizationService,
             IssueKeyGeneratorService keyGeneratorService,
             IssueActivityService activityService,
-            OutboxEventService outboxEventService
+            OutboxEventService outboxEventService,
+            IssueAttachmentRepository issueAttachmentRepository,
+            StorageCleanupTaskRepository storageCleanupTaskRepository
     ) {
         this.issueRepository = issueRepository;
         this.issueLabelRepository = issueLabelRepository;
@@ -90,6 +97,8 @@ public class IssueService {
         this.keyGeneratorService = keyGeneratorService;
         this.activityService = activityService;
         this.outboxEventService = outboxEventService;
+        this.issueAttachmentRepository = issueAttachmentRepository;
+        this.storageCleanupTaskRepository = storageCleanupTaskRepository;
     }
 
     @Transactional
@@ -451,10 +460,22 @@ public class IssueService {
     @Transactional
     public void deleteIssue(UUID workspaceId, UUID projectId, UUID issueId, UUID actorUserId) {
         authorizationService.requireRole(workspaceId, actorUserId, WorkspaceRole.ADMIN, WorkspaceRole.MAINTAINER);
-        verifyProjectInWorkspace(workspaceId, projectId);
+        projectRepository.findByIdAndWorkspaceIdForUpdate(projectId, workspaceId)
+                .orElseThrow(() -> new ProjectNotFoundException("Project not found"));
 
         Issue issue = issueRepository.findByIdAndProjectId(issueId, projectId)
                 .orElseThrow(() -> new IssueNotFoundException("Issue not found"));
+
+        List<String> attachmentStorageKeys = issueAttachmentRepository.findStorageKeysByIssueId(issue.getId());
+        if (!attachmentStorageKeys.isEmpty()) {
+            Set<String> uniqueStorageKeys = attachmentStorageKeys.stream()
+                    .filter(key -> key != null && !key.isBlank())
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            Instant now = Instant.now();
+            for (String storageKey : uniqueStorageKeys) {
+                storageCleanupTaskRepository.insertIgnoreConflict(workspaceId, projectId, storageKey, now);
+            }
+        }
 
         Map<String, Object> deletedPayload = new LinkedHashMap<>();
         deletedPayload.put("issueId", issue.getId().toString());

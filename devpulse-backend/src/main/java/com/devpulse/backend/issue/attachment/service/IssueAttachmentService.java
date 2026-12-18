@@ -9,6 +9,7 @@ import com.devpulse.backend.issue.attachment.dto.IssueAttachmentResponse;
 import com.devpulse.backend.issue.attachment.entity.AttachmentStatus;
 import com.devpulse.backend.issue.attachment.entity.IssueAttachment;
 import com.devpulse.backend.issue.attachment.repository.IssueAttachmentRepository;
+import com.devpulse.backend.issue.attachment.repository.StorageCleanupTaskRepository;
 import com.devpulse.backend.issue.attachment.service.AttachmentValidationService.ValidatedAttachment;
 import com.devpulse.backend.issue.entity.Issue;
 import com.devpulse.backend.issue.repository.IssueRepository;
@@ -22,6 +23,7 @@ import com.devpulse.backend.user.repository.UserRepository;
 import com.devpulse.backend.workspace.service.WorkspaceAuthorizationService;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +36,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
@@ -57,7 +60,9 @@ public class IssueAttachmentService {
     private final AttachmentStorageService storageService;
     private final IssueActivityService activityService;
     private final OutboxEventService outboxEventService;
+    private final StorageCleanupTaskRepository storageCleanupTaskRepository;
     private final TransactionTemplate transactionTemplate;
+    private final TransactionTemplate requiresNewTransactionTemplate;
 
     public IssueAttachmentService(
             IssueAttachmentRepository attachmentRepository,
@@ -69,6 +74,7 @@ public class IssueAttachmentService {
             AttachmentStorageService storageService,
             IssueActivityService activityService,
             OutboxEventService outboxEventService,
+            StorageCleanupTaskRepository storageCleanupTaskRepository,
             PlatformTransactionManager transactionManager
     ) {
         this.attachmentRepository = attachmentRepository;
@@ -80,7 +86,10 @@ public class IssueAttachmentService {
         this.storageService = storageService;
         this.activityService = activityService;
         this.outboxEventService = outboxEventService;
+        this.storageCleanupTaskRepository = storageCleanupTaskRepository;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.requiresNewTransactionTemplate = new TransactionTemplate(transactionManager);
+        this.requiresNewTransactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     public IssueAttachmentResponse uploadAttachment(
@@ -109,7 +118,11 @@ public class IssueAttachmentService {
 
             try {
                 return transactionTemplate.execute(status -> {
-                    Issue managedIssue = verifyAndGetIssue(workspaceId, projectId, issueId);
+                    // Serialize attachment metadata persistence with issue/project/workspace deletions on the project row.
+                    projectRepository.findByIdAndWorkspaceIdForUpdate(projectId, workspaceId)
+                            .orElseThrow(() -> new ProjectNotFoundException("Project not found"));
+                    Issue managedIssue = issueRepository.findByIdAndProjectId(issueId, projectId)
+                            .orElseThrow(() -> new IssueNotFoundException("Issue not found"));
                     User uploader = userRepository.getReferenceById(actorUserId);
 
                     IssueAttachment attachment = new IssueAttachment(
@@ -156,7 +169,7 @@ public class IssueAttachmentService {
                     return toResponse(saved, uploader);
                 });
             } catch (RuntimeException ex) {
-                compensateFailedMetadataPersistence(issueId, storageKey);
+                compensateFailedMetadataPersistence(workspaceId, projectId, issueId, storageKey);
                 throw ex;
             }
         }
@@ -342,16 +355,42 @@ public class IssueAttachmentService {
         }
     }
 
-    private void compensateFailedMetadataPersistence(UUID issueId, String storageKey) {
+    private void compensateFailedMetadataPersistence(
+            UUID workspaceId,
+            UUID projectId,
+            UUID issueId,
+            String storageKey
+    ) {
         try {
             storageService.delete(storageKey);
         } catch (RuntimeException cleanupEx) {
-            log.error(
-                    "ORPHANED_OBJECT: Compensation delete failed for storageKey='{}' (issueId='{}') after metadata persistence failure. Reconciliation required.",
+            log.warn(
+                    "Synchronous upload compensation failed for storageKey='{}' (workspaceId='{}', projectId='{}', issueId='{}'); scheduling durable cleanup task",
                     storageKey,
+                    workspaceId,
+                    projectId,
                     issueId,
                     cleanupEx
             );
+            try {
+                requiresNewTransactionTemplate.executeWithoutResult(status ->
+                        storageCleanupTaskRepository.insertIgnoreConflict(
+                                workspaceId,
+                                projectId,
+                                storageKey,
+                                Instant.now()
+                        )
+                );
+            } catch (RuntimeException fallbackEx) {
+                log.error(
+                        "ORPHANED_OBJECT: Failed both synchronous MinIO compensation and durable cleanup-task fallback for storageKey='{}' (workspaceId='{}', projectId='{}', issueId='{}')",
+                        storageKey,
+                        workspaceId,
+                        projectId,
+                        issueId,
+                        fallbackEx
+                );
+            }
         }
     }
 

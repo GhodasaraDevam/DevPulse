@@ -96,7 +96,12 @@ import org.springframework.web.socket.messaging.WebSocketStompClient;
         properties = {
                 "app.outbox.enabled=false",
                 "app.websocket.bridge-enabled=false",
-                "app.notification.consumer-enabled=true"
+                "app.notification.consumer-enabled=true",
+                "app.outbox.exchange=devpulse.test.notif.events",
+                "app.outbox.queue=devpulse.test.notif.queue",
+                "app.outbox.dead-letter-exchange=devpulse.test.notif.dlx",
+                "app.outbox.dead-letter-queue=devpulse.test.notif.dlq",
+                "app.notification.queue=devpulse.test.notif.notifications.queue"
         }
 )
 @ActiveProfiles("dev")

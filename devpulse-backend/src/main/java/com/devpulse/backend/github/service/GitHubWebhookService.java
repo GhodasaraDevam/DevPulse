@@ -2,15 +2,22 @@ package com.devpulse.backend.github.service;
 
 import com.devpulse.backend.github.config.GitHubProperties;
 import com.devpulse.backend.github.dto.GitHubWebhookResponse;
+import com.devpulse.backend.github.entity.GitHubConnectionMode;
+import com.devpulse.backend.github.entity.GitHubInstallation;
+import com.devpulse.backend.github.entity.GitHubInstallationStatus;
 import com.devpulse.backend.github.entity.GitHubIssueReference;
 import com.devpulse.backend.github.entity.GitHubReferenceType;
 import com.devpulse.backend.github.entity.GitHubRepositoryConnection;
 import com.devpulse.backend.github.entity.GitHubWebhookDelivery;
+import com.devpulse.backend.github.entity.GitHubWebhookRetryOutcome;
 import com.devpulse.backend.github.entity.WebhookDeliveryStatus;
 import com.devpulse.backend.github.exception.InvalidWebhookPayloadException;
+import com.devpulse.backend.github.repository.GitHubInstallationRepository;
 import com.devpulse.backend.github.repository.GitHubIssueReferenceRepository;
 import com.devpulse.backend.github.repository.GitHubRepositoryConnectionRepository;
 import com.devpulse.backend.github.repository.GitHubWebhookDeliveryRepository;
+import com.devpulse.backend.github.repository.GitHubWebhookRetryHistoryRepository;
+import com.devpulse.backend.github.validation.GitHubUrlValidator;
 import com.devpulse.backend.issue.activity.entity.IssueActivityType;
 import com.devpulse.backend.issue.activity.service.IssueActivityService;
 import com.devpulse.backend.issue.entity.Issue;
@@ -51,7 +58,9 @@ public class GitHubWebhookService {
     private static final String REFS_HEADS_PREFIX = "refs/heads/";
 
     private final GitHubWebhookDeliveryRepository deliveryRepository;
+    private final GitHubWebhookRetryHistoryRepository retryHistoryRepository;
     private final GitHubRepositoryConnectionRepository connectionRepository;
+    private final GitHubInstallationRepository installationRepository;
     private final GitHubIssueReferenceRepository referenceRepository;
     private final IssueRepository issueRepository;
     private final IssueActivityService activityService;
@@ -62,7 +71,9 @@ public class GitHubWebhookService {
 
     public GitHubWebhookService(
             GitHubWebhookDeliveryRepository deliveryRepository,
+            GitHubWebhookRetryHistoryRepository retryHistoryRepository,
             GitHubRepositoryConnectionRepository connectionRepository,
+            GitHubInstallationRepository installationRepository,
             GitHubIssueReferenceRepository referenceRepository,
             IssueRepository issueRepository,
             IssueActivityService activityService,
@@ -72,7 +83,9 @@ public class GitHubWebhookService {
             PlatformTransactionManager transactionManager
     ) {
         this.deliveryRepository = deliveryRepository;
+        this.retryHistoryRepository = retryHistoryRepository;
         this.connectionRepository = connectionRepository;
+        this.installationRepository = installationRepository;
         this.referenceRepository = referenceRepository;
         this.issueRepository = issueRepository;
         this.activityService = activityService;
@@ -135,19 +148,34 @@ public class GitHubWebhookService {
 
             handleEvent(delivery.getEventType(), delivery.getRepositoryId(), delivery.getPayload());
 
+            Instant processedAt = Instant.now();
             delivery.setStatus(WebhookDeliveryStatus.PROCESSED);
-            delivery.setProcessedAt(Instant.now());
+            delivery.setProcessedAt(processedAt);
             delivery.setLockedAt(null);
             delivery.setLockedBy(null);
             delivery.setClaimToken(null);
             delivery.setLastError(null);
             deliveryRepository.saveAndFlush(delivery);
+            retryHistoryRepository.completeQueuedRetries(
+                    deliveryRecordId,
+                    GitHubWebhookRetryOutcome.PROCESSED,
+                    processedAt,
+                    null
+            );
             return true;
         });
         return Boolean.TRUE.equals(processed);
     }
 
     private void handleEvent(String eventType, Long repositoryId, Map<String, Object> payload) {
+        if ("installation".equals(eventType)) {
+            handleInstallationLifecycleEvent(payload);
+            return;
+        }
+        if ("installation_repositories".equals(eventType)) {
+            handleInstallationRepositoriesEvent(payload);
+            return;
+        }
         if (repositoryId == null) {
             return;
         }
@@ -158,6 +186,20 @@ public class GitHubWebhookService {
         }
 
         GitHubRepositoryConnection connection = connectionOpt.get();
+        if (connection.getConnectionMode() == GitHubConnectionMode.GITHUB_APP) {
+            GitHubInstallation appInstallation = connection.getAppInstallation();
+            if (appInstallation == null || appInstallation.getStatus() != GitHubInstallationStatus.ACTIVE) {
+                log.debug("Ignoring webhook for repositoryId={} because GitHub App installation is not ACTIVE",
+                        repositoryId);
+                return;
+            }
+            Long payloadInstallationId = extractInstallationIdNullable(payload);
+            if (payloadInstallationId != null && !Objects.equals(payloadInstallationId, connection.getInstallationId())) {
+                log.warn("Ignoring webhook for repositoryId={} due to installation ID mismatch", repositoryId);
+                return;
+            }
+        }
+
         switch (eventType) {
             case "push" -> handlePushEvent(connection, payload);
             case "pull_request" -> handlePullRequestEvent(connection, payload);
@@ -165,6 +207,220 @@ public class GitHubWebhookService {
                 // ping and other unsupported events are safely acknowledged
             }
         }
+    }
+
+    private void handleInstallationLifecycleEvent(Map<String, Object> payload) {
+        String action = requireAction(payload);
+        long installationId = requireInstallationId(payload);
+
+        GitHubInstallation installation = installationRepository
+                .findByGithubInstallationIdForUpdate(installationId)
+                .orElse(null);
+        if (installation == null) {
+            log.debug("Ignoring {} event for unknown GitHub installationId={}", action, installationId);
+            return;
+        }
+
+        UUID workspaceId = installation.getWorkspace().getId();
+        switch (action) {
+            case "created" -> {
+                if (installation.getStatus() == GitHubInstallationStatus.DELETED) {
+                    log.debug("Ignoring installation.created for already DELETED installationId={}", installationId);
+                }
+            }
+            case "suspend" -> {
+                if (installation.getStatus() == GitHubInstallationStatus.ACTIVE) {
+                    installation.setStatus(GitHubInstallationStatus.SUSPENDED);
+                    installationRepository.saveAndFlush(installation);
+                    recordInstallationOutboxEvent(
+                            DomainEventTypes.GITHUB_APP_INSTALLATION_SUSPENDED,
+                            installation,
+                            workspaceId,
+                            null
+                    );
+                }
+            }
+            case "unsuspend" -> {
+                if (installation.getStatus() == GitHubInstallationStatus.SUSPENDED) {
+                    installation.setStatus(GitHubInstallationStatus.ACTIVE);
+                    installationRepository.saveAndFlush(installation);
+                    recordInstallationOutboxEvent(
+                            DomainEventTypes.GITHUB_APP_INSTALLATION_REACTIVATED,
+                            installation,
+                            workspaceId,
+                            null
+                    );
+                }
+            }
+            case "deleted" -> {
+                if (installation.getStatus() != GitHubInstallationStatus.DELETED) {
+                    installation.setStatus(GitHubInstallationStatus.DELETED);
+                    installationRepository.saveAndFlush(installation);
+                }
+                List<GitHubRepositoryConnection> appConnections = connectionRepository
+                        .findByAppInstallationIdAndConnectionMode(installation.getId(), GitHubConnectionMode.GITHUB_APP);
+                for (GitHubRepositoryConnection conn : appConnections) {
+                    if (conn.isActive()) {
+                        conn.setActive(false);
+                        connectionRepository.saveAndFlush(conn);
+                    }
+                }
+                recordInstallationOutboxEvent(
+                        DomainEventTypes.GITHUB_APP_INSTALLATION_DELETED,
+                        installation,
+                        workspaceId,
+                        null
+                );
+            }
+            default -> log.debug("Ignoring unsupported installation lifecycle action={} for installationId={}",
+                    action, installationId);
+        }
+    }
+
+    private void handleInstallationRepositoriesEvent(Map<String, Object> payload) {
+        String action = requireAction(payload);
+        long installationId = requireInstallationId(payload);
+
+        GitHubInstallation installation = installationRepository
+                .findByGithubInstallationIdForUpdate(installationId)
+                .orElse(null);
+        if (installation == null || installation.getStatus() == GitHubInstallationStatus.DELETED) {
+            log.debug("Ignoring installation_repositories.{} for unknown or deleted installationId={}",
+                    action, installationId);
+            return;
+        }
+
+        UUID workspaceId = installation.getWorkspace().getId();
+        if ("added".equals(action)) {
+            List<Long> addedIds = requireRepositoryIds(payload, "repositories_added");
+            if (installation.getStatus() != GitHubInstallationStatus.ACTIVE || addedIds.isEmpty()) {
+                return;
+            }
+            List<GitHubRepositoryConnection> matching = connectionRepository
+                    .findByAppInstallationIdAndConnectionModeAndGithubRepositoryIdIn(
+                            installation.getId(), GitHubConnectionMode.GITHUB_APP, addedIds
+                    );
+            for (GitHubRepositoryConnection conn : matching) {
+                if (!conn.isActive()) {
+                    conn.setActive(true);
+                    connectionRepository.saveAndFlush(conn);
+                    recordRepositoryAccessOutboxEvent(
+                            DomainEventTypes.GITHUB_APP_REPOSITORY_RESTORED,
+                            conn,
+                            workspaceId
+                    );
+                }
+            }
+        } else if ("removed".equals(action)) {
+            List<Long> removedIds = requireRepositoryIds(payload, "repositories_removed");
+            if (removedIds.isEmpty()) {
+                return;
+            }
+            List<GitHubRepositoryConnection> matching = connectionRepository
+                    .findByAppInstallationIdAndConnectionModeAndGithubRepositoryIdIn(
+                            installation.getId(), GitHubConnectionMode.GITHUB_APP, removedIds
+                    );
+            for (GitHubRepositoryConnection conn : matching) {
+                if (conn.isActive()) {
+                    conn.setActive(false);
+                    connectionRepository.saveAndFlush(conn);
+                    recordRepositoryAccessOutboxEvent(
+                            DomainEventTypes.GITHUB_APP_REPOSITORY_ACCESS_REVOKED,
+                            conn,
+                            workspaceId
+                    );
+                }
+            }
+        }
+    }
+
+    private void recordInstallationOutboxEvent(
+            String eventType,
+            GitHubInstallation installation,
+            UUID workspaceId,
+            UUID projectId
+    ) {
+        Map<String, Object> eventPayload = new LinkedHashMap<>();
+        eventPayload.put("installationRecordId", installation.getId().toString());
+        eventPayload.put("githubInstallationId", installation.getGithubInstallationId());
+        eventPayload.put("workspaceId", workspaceId.toString());
+        eventPayload.put("status", installation.getStatus().name());
+        if (projectId != null) {
+            eventPayload.put("projectId", projectId.toString());
+        }
+        outboxEventService.recordEvent(
+                DomainEventTypes.AGGREGATE_GITHUB_INSTALLATION,
+                installation.getId(),
+                eventType,
+                        eventPayload
+        );
+    }
+
+    private void recordRepositoryAccessOutboxEvent(
+            String eventType,
+            GitHubRepositoryConnection connection,
+            UUID workspaceId
+    ) {
+        Map<String, Object> eventPayload = new LinkedHashMap<>();
+        eventPayload.put("connectionId", connection.getId().toString());
+        eventPayload.put("workspaceId", workspaceId.toString());
+        eventPayload.put("projectId", connection.getProject().getId().toString());
+        eventPayload.put("githubRepositoryId", connection.getGithubRepositoryId());
+        eventPayload.put("fullName", connection.getFullName());
+        eventPayload.put("active", connection.isActive());
+        outboxEventService.recordEvent(
+                DomainEventTypes.AGGREGATE_GITHUB_REPOSITORY,
+                connection.getId(),
+                eventType,
+                eventPayload
+        );
+    }
+
+    private String requireAction(Map<String, Object> payload) {
+        String action = stringOrNull(payload.get("action"));
+        if (action == null) {
+            throw new InvalidWebhookPayloadException("GitHub lifecycle webhook payload missing action");
+        }
+        return action.toLowerCase(Locale.ROOT);
+    }
+
+    private long requireInstallationId(Map<String, Object> payload) {
+        Long id = extractInstallationIdNullable(payload);
+        if (id == null || id <= 0) {
+            throw new InvalidWebhookPayloadException("GitHub lifecycle webhook payload missing valid installation.id");
+        }
+        return id;
+    }
+
+    private Long extractInstallationIdNullable(Map<String, Object> payload) {
+        Object instRaw = payload.get("installation");
+        if (!(instRaw instanceof Map<?, ?> instMap)) {
+            return null;
+        }
+        Object idRaw = instMap.get("id");
+        if (idRaw instanceof Number number && number.longValue() > 0) {
+            return number.longValue();
+        }
+        return null;
+    }
+
+    private List<Long> requireRepositoryIds(Map<String, Object> payload, String fieldName) {
+        Object rawList = payload.get(fieldName);
+        if (!(rawList instanceof List<?> items)) {
+            throw new InvalidWebhookPayloadException("GitHub lifecycle webhook payload missing list: " + fieldName);
+        }
+        List<Long> ids = new java.util.ArrayList<>(items.size());
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> repoMap)) {
+                throw new InvalidWebhookPayloadException("Malformed repository entry in " + fieldName);
+            }
+            Object idRaw = repoMap.get("id");
+            if (!(idRaw instanceof Number number) || number.longValue() <= 0) {
+                throw new InvalidWebhookPayloadException("Malformed repository id in " + fieldName);
+            }
+            ids.add(number.longValue());
+        }
+        return ids;
     }
 
     @SuppressWarnings("unchecked")
@@ -188,13 +444,13 @@ public class GitHubWebhookService {
             String sha = stringOrNull(commit.get("id"));
             String message = stringOrNull(commit.get("message"));
             String url = stringOrNull(commit.get("url"));
-            if (sha == null || message == null || url == null) {
+            if (sha == null || message == null || !GitHubUrlValidator.isValidWebhookReferenceUrl(url)) {
                 continue;
             }
 
-            String authorLogin = extractCommitAuthor(commit);
+            String authorLogin = GitHubUrlValidator.sanitizePlainText(extractCommitAuthor(commit));
             String actorSnapshot = formatGitHubActor(authorLogin);
-            String title = firstLine(message, 500);
+            String title = GitHubUrlValidator.sanitizePlainText(firstLine(message, 500));
 
             Set<String> issueKeys = new LinkedHashSet<>(branchKeys);
             issueKeys.addAll(extractIssueKeys(message));
@@ -254,10 +510,10 @@ public class GitHubWebhookService {
         }
         Map<String, Object> pr = (Map<String, Object>) prMapRaw;
         Object numberRaw = pr.get("number");
-        String title = stringOrNull(pr.get("title"));
+        String title = GitHubUrlValidator.sanitizePlainText(stringOrNull(pr.get("title")));
         String body = stringOrNull(pr.get("body"));
         String url = stringOrNull(pr.get("html_url"));
-        if (numberRaw == null || title == null || url == null) {
+        if (numberRaw == null || title == null || !GitHubUrlValidator.isValidWebhookReferenceUrl(url)) {
             return;
         }
 
@@ -273,7 +529,7 @@ public class GitHubWebhookService {
         String prNumber = String.valueOf(numberRaw);
         String rawState = stringOrNull(pr.get("state"));
         String effectiveState = merged ? "merged" : (rawState != null ? rawState : "open");
-        String authorLogin = extractNestedString(pr, "user", "login");
+        String authorLogin = GitHubUrlValidator.sanitizePlainText(extractNestedString(pr, "user", "login"));
         String actorSnapshot = formatGitHubActor(authorLogin);
         String sourceBranch = extractNestedString(pr, "head", "ref");
         String headSha = truncateNullable(extractNestedString(pr, "head", "sha"), 64);

@@ -1,14 +1,16 @@
+import hmac
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
 import httpx
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWTError
 
 from core.config import Settings, get_settings
+from core.logging import request_id_var
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -48,13 +50,17 @@ class BackendHttpWorkspaceAccessVerifier:
             )
 
         url = f"{base_url}/{workspace_id}"
+        headers = {"Authorization": f"Bearer {raw_token}"}
+        req_id = request_id_var.get()
+        if req_id:
+            headers["X-Request-Id"] = req_id
         try:
             async with httpx.AsyncClient(
                 timeout=self._settings.backend_auth_timeout_seconds
             ) as client:
                 response = await client.get(
                     url,
-                    headers={"Authorization": f"Bearer {raw_token}"},
+                    headers=headers,
                 )
         except httpx.HTTPError as exc:
             raise HTTPException(
@@ -133,3 +139,21 @@ async def require_workspace_member(
     user, raw_token = auth
     await verifier.verify_workspace_membership(workspace_id, user, raw_token)
     return user
+
+
+async def require_analytics_admin(
+    x_analytics_admin_key: str | None = Header(default=None, alias="X-Analytics-Admin-Key"),
+    settings: Settings = Depends(get_settings),
+) -> str:
+    configured = settings.analytics_admin_api_key.strip()
+    if not configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Analytics administrative API key is not configured",
+        )
+    if not x_analytics_admin_key or not hmac.compare_digest(x_analytics_admin_key.strip(), configured):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Analytics administrative privileges required",
+        )
+    return "analytics-admin"

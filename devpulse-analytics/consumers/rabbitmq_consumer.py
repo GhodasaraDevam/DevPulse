@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -14,8 +15,14 @@ from aio_pika.abc import (
 )
 
 from core.config import Settings
+from core.logging import normalize_request_id, request_id_var
+from core.metrics import AnalyticsMetrics
 from db.session import DatabaseManager
-from events.processor import DomainEventProcessor, InvalidEventPayloadError
+from events.processor import (
+    DomainEventProcessor,
+    InvalidEventPayloadError,
+    UnsupportedEventVersionError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,10 +53,12 @@ class RabbitMQAnalyticsConsumer:
         settings: Settings,
         db_manager: DatabaseManager,
         processor: DomainEventProcessor | None = None,
+        metrics: AnalyticsMetrics | None = None,
     ) -> None:
         self._settings = settings
         self._db_manager = db_manager
         self._processor = processor or DomainEventProcessor()
+        self._metrics = metrics or AnalyticsMetrics()
         self._connection: AbstractRobustConnection | None = None
         self._channel: AbstractChannel | None = None
         self._queue: AbstractQueue | None = None
@@ -186,23 +195,52 @@ class RabbitMQAnalyticsConsumer:
         if current_task is not None:
             self._in_flight_tasks.add(current_task)
 
+        raw_req_id = None
+        if getattr(message, "headers", None):
+            header_val = message.headers.get("requestId") or message.headers.get("X-Request-Id")
+            if header_val is not None:
+                raw_req_id = str(header_val)
+        token = request_id_var.set(normalize_request_id(raw_req_id))
         try:
             await self._process_message_with_retries(message)
         finally:
+            request_id_var.reset(token)
             if current_task is not None:
                 self._in_flight_tasks.discard(current_task)
+
+    async def _safe_reject(self, message: AbstractIncomingMessage, *, requeue: bool) -> None:
+        try:
+            await message.reject(requeue=requeue)
+        except Exception as exc:
+            logger.warning("Failed to reject RabbitMQ message: %s", exc)
 
     async def _process_message_with_retries(self, message: AbstractIncomingMessage) -> None:
         max_retries = self._settings.rabbitmq_max_retries
         backoff = self._settings.rabbitmq_retry_backoff_seconds
+        started = time.monotonic()
 
         for attempt in range(max_retries + 1):
             try:
                 async with self._db_manager.session_factory() as session:
                     result = await self._processor.process_raw_bytes(message.body, session)
 
-                await message.ack()
-                self.state.last_message_at = datetime.now(timezone.utc).isoformat()
+                try:
+                    await message.ack()
+                except Exception as ack_exc:
+                    logger.warning(
+                        "Failed to ack RabbitMQ message after DB commit (will rely on idempotency on redelivery): %s",
+                        ack_exc,
+                        extra={"event_id": result.event_id, "event_type": result.event_type},
+                    )
+                duration = time.monotonic() - started
+                now_utc = datetime.now(timezone.utc)
+                lag_seconds = (
+                    max(0.0, (now_utc - result.occurred_at).total_seconds())
+                    if result.occurred_at is not None
+                    else None
+                )
+                self._metrics.record_consumed(result.status, duration, lag_seconds=lag_seconds)
+                self.state.last_message_at = now_utc.isoformat()
                 self.state.last_error = None
                 if result.status == "processed":
                     self.state.processed_count += 1
@@ -212,12 +250,26 @@ class RabbitMQAnalyticsConsumer:
                     self.state.ignored_count += 1
                 return
 
+            except UnsupportedEventVersionError as exc:
+                logger.warning(
+                    "Dead-lettering unsupported event version",
+                    extra={"error": str(exc), "message_id": message.message_id},
+                )
+                self._metrics.record_invalid("unsupported_version")
+                self._metrics.record_dead_letter("unsupported_version")
+                await self._safe_reject(message, requeue=False)
+                self.state.dead_lettered_count += 1
+                self.state.last_error = str(exc)
+                return
+
             except InvalidEventPayloadError as exc:
                 logger.warning(
                     "Dead-lettering invalid event payload",
                     extra={"error": str(exc), "message_id": message.message_id},
                 )
-                await message.reject(requeue=False)
+                self._metrics.record_invalid("malformed")
+                self._metrics.record_dead_letter("invalid")
+                await self._safe_reject(message, requeue=False)
                 self.state.dead_lettered_count += 1
                 self.state.last_error = str(exc)
                 return
@@ -225,6 +277,7 @@ class RabbitMQAnalyticsConsumer:
             except Exception as exc:
                 self.state.last_error = str(exc)
                 if attempt < max_retries and not self._stop_event.is_set():
+                    self._metrics.record_retry()
                     delay = backoff * (2**attempt)
                     logger.warning(
                         "Transient failure processing message; retrying",
@@ -243,6 +296,7 @@ class RabbitMQAnalyticsConsumer:
                     "Retries exhausted; dead-lettering message",
                     extra={"attempts": attempt + 1, "error": str(exc)},
                 )
-                await message.reject(requeue=False)
+                self._metrics.record_dead_letter("retries_exhausted")
+                await self._safe_reject(message, requeue=False)
                 self.state.dead_lettered_count += 1
                 return

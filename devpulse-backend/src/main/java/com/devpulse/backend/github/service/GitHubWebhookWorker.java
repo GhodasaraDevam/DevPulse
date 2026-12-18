@@ -2,8 +2,10 @@ package com.devpulse.backend.github.service;
 
 import com.devpulse.backend.github.config.GitHubProperties;
 import com.devpulse.backend.github.entity.GitHubWebhookDelivery;
+import com.devpulse.backend.github.entity.GitHubWebhookRetryOutcome;
 import com.devpulse.backend.github.entity.WebhookDeliveryStatus;
 import com.devpulse.backend.github.repository.GitHubWebhookDeliveryRepository;
+import com.devpulse.backend.github.repository.GitHubWebhookRetryHistoryRepository;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -34,17 +36,20 @@ public class GitHubWebhookWorker {
     private static final int MAX_ERROR_LENGTH = 2000;
 
     private final GitHubWebhookDeliveryRepository deliveryRepository;
+    private final GitHubWebhookRetryHistoryRepository retryHistoryRepository;
     private final GitHubWebhookService webhookService;
     private final GitHubProperties properties;
     private final TransactionTemplate transactionTemplate;
 
     public GitHubWebhookWorker(
             GitHubWebhookDeliveryRepository deliveryRepository,
+            GitHubWebhookRetryHistoryRepository retryHistoryRepository,
             GitHubWebhookService webhookService,
             GitHubProperties properties,
             PlatformTransactionManager transactionManager
     ) {
         this.deliveryRepository = deliveryRepository;
+        this.retryHistoryRepository = retryHistoryRepository;
         this.webhookService = webhookService;
         this.properties = properties;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
@@ -141,14 +146,25 @@ public class GitHubWebhookWorker {
                 nextAttemptAt = Instant.now().plusSeconds(backoffSeconds);
             }
 
-            return deliveryRepository.recordFailureIfOwned(
+            Instant failedAt = Instant.now();
+            int rows = deliveryRepository.recordFailureIfOwned(
                     deliveryId,
                     claimToken,
                     nextAttempts,
                     nextStatus,
                     nextAttemptAt,
-                    sanitized
+                    sanitized,
+                    failedAt
             );
+            if (rows > 0 && nextStatus == WebhookDeliveryStatus.FAILED) {
+                retryHistoryRepository.completeQueuedRetries(
+                        deliveryId,
+                        GitHubWebhookRetryOutcome.FAILED,
+                        failedAt,
+                        sanitized
+                );
+            }
+            return rows;
         });
         return updated != null ? updated : 0;
     }

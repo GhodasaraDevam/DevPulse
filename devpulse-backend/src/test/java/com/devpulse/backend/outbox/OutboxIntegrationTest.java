@@ -54,7 +54,16 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.WebApplicationContext;
 
-@SpringBootTest(properties = {"app.outbox.enabled=false", "app.websocket.bridge-enabled=false"})
+@SpringBootTest(properties = {
+        "app.outbox.enabled=false",
+        "app.websocket.bridge-enabled=false",
+        "app.notification.consumer-enabled=false",
+        "app.outbox.exchange=devpulse.test.outbox.events",
+        "app.outbox.queue=devpulse.test.outbox.queue",
+        "app.outbox.dead-letter-exchange=devpulse.test.outbox.dlx",
+        "app.outbox.dead-letter-queue=devpulse.test.outbox.dlq",
+        "app.notification.queue=devpulse.test.outbox.notifications.queue"
+})
 @ActiveProfiles("dev")
 class OutboxIntegrationTest {
 

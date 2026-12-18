@@ -19,6 +19,7 @@ class DomainEventEnvelope(BaseModel):
     eventVersion: int = Field(default=1, ge=1)
     aggregateType: str = Field(min_length=1, max_length=64)
     aggregateId: UUID
+    aggregateSequence: int | None = Field(default=None, ge=1)
     occurredAt: datetime
     payload: dict[str, Any] = Field(default_factory=dict)
 
@@ -213,3 +214,4 @@ EVENT_PAYLOAD_MODELS: dict[str, type[BaseModel]] = {
 }
 
 SUPPORTED_EVENT_TYPES: frozenset[str] = frozenset(EVENT_PAYLOAD_MODELS.keys())
+SUPPORTED_EVENT_VERSIONS: frozenset[int] = frozenset({1})

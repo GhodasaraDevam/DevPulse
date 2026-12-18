@@ -30,5 +30,9 @@ public interface ProjectRepository extends JpaRepository<Project, UUID> {
             @Param("workspaceId") UUID workspaceId
     );
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM Project p WHERE p.workspace.id = :workspaceId ORDER BY p.id ASC")
+    List<Project> findAllByWorkspaceIdOrderByIdAscForUpdate(@Param("workspaceId") UUID workspaceId);
+
     boolean existsByWorkspaceIdAndProjectKey(UUID workspaceId, String projectKey);
 }

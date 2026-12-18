@@ -56,6 +56,9 @@ public class GitHubWebhookDelivery {
     @Column(name = "last_error", length = 2000)
     private String lastError;
 
+    @Column(name = "last_failed_at")
+    private Instant lastFailedAt;
+
     @Column(name = "next_attempt_at", nullable = false)
     private Instant nextAttemptAt;
 
@@ -149,6 +152,14 @@ public class GitHubWebhookDelivery {
 
     public void setLastError(String lastError) {
         this.lastError = lastError;
+    }
+
+    public Instant getLastFailedAt() {
+        return lastFailedAt;
+    }
+
+    public void setLastFailedAt(Instant lastFailedAt) {
+        this.lastFailedAt = lastFailedAt;
     }
 
     public Instant getNextAttemptAt() {

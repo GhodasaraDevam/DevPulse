@@ -14,7 +14,7 @@ import software.amazon.awssdk.services.s3.S3Configuration;
  * Configures the S3-compatible MinIO client and fails fast if required storage settings are missing.
  */
 @Configuration
-@EnableConfigurationProperties(AttachmentProperties.class)
+@EnableConfigurationProperties({AttachmentProperties.class, StorageCleanupProperties.class})
 public class AttachmentStorageConfig {
 
     @Bean

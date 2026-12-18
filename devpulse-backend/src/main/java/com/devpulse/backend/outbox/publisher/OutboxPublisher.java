@@ -5,12 +5,16 @@ import com.devpulse.backend.outbox.dto.DomainEventEnvelope;
 import com.devpulse.backend.outbox.entity.OutboxEvent;
 import com.devpulse.backend.outbox.entity.OutboxStatus;
 import com.devpulse.backend.outbox.repository.OutboxEventRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.amqp.core.MessageDeliveryMode;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
@@ -41,17 +45,31 @@ public class OutboxPublisher {
     private final RabbitTemplate rabbitTemplate;
     private final OutboxProperties properties;
     private final TransactionTemplate transactionTemplate;
+    private final Counter publishedCounter;
+    private final Counter failedCounter;
 
     public OutboxPublisher(
             OutboxEventRepository outboxEventRepository,
             RabbitTemplate rabbitTemplate,
             OutboxProperties properties,
-            PlatformTransactionManager transactionManager
+            PlatformTransactionManager transactionManager,
+            ObjectProvider<MeterRegistry> meterRegistryProvider
     ) {
         this.outboxEventRepository = outboxEventRepository;
         this.rabbitTemplate = rabbitTemplate;
         this.properties = properties;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        MeterRegistry registry = meterRegistryProvider.getIfAvailable();
+        this.publishedCounter = registry != null
+                ? Counter.builder("devpulse.outbox.published")
+                        .description("Total outbox events confirmed by RabbitMQ")
+                        .register(registry)
+                : null;
+        this.failedCounter = registry != null
+                ? Counter.builder("devpulse.outbox.failed")
+                        .description("Total outbox publish attempts that failed")
+                        .register(registry)
+                : null;
     }
 
     @Scheduled(fixedDelayString = "${app.outbox.poll-interval-ms:2000}")
@@ -118,7 +136,8 @@ public class OutboxPublisher {
                 event.getAggregateType(),
                 event.getAggregateId(),
                 event.getOccurredAt(),
-                event.getPayload()
+                event.getPayload(),
+                event.getAggregateSequence()
         );
 
         String routingKey = buildRoutingKey(event.getAggregateType(), event.getEventType());
@@ -139,6 +158,13 @@ public class OutboxPublisher {
                         props.setHeader("aggregateType", event.getAggregateType());
                         props.setHeader("aggregateId", event.getAggregateId().toString());
                         props.setHeader("eventVersion", event.getEventVersion());
+                        if (event.getAggregateSequence() != null) {
+                            props.setHeader("aggregateSequence", event.getAggregateSequence());
+                        }
+                        String requestId = MDC.get("requestId");
+                        if (requestId != null && !requestId.isBlank()) {
+                            props.setHeader("requestId", requestId);
+                        }
                         return message;
                     },
                     correlationData
@@ -159,6 +185,9 @@ public class OutboxPublisher {
             }
 
             markPublished(event.getId());
+            if (publishedCounter != null) {
+                publishedCounter.increment();
+            }
             return true;
         } catch (Exception ex) {
             markPublishFailure(event.getId(), ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
@@ -180,6 +209,9 @@ public class OutboxPublisher {
     }
 
     private void markPublishFailure(UUID eventId, String rawError) {
+        if (failedCounter != null) {
+            failedCounter.increment();
+        }
         String sanitized = sanitizeError(rawError);
         log.warn("Outbox event {} publish failed: {}", eventId, sanitized);
 

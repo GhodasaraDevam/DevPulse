@@ -1,5 +1,7 @@
 package com.devpulse.backend.github.dto;
 
+import com.devpulse.backend.github.validation.GitHubUrlValidator;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -25,7 +27,7 @@ public record ConnectGitHubRepositoryRequest(
         @NotBlank(message = "HTML URL is required")
         @Size(max = 1000, message = "HTML URL must not exceed 1000 characters")
         @Pattern(
-                regexp = "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$",
+                regexp = GitHubUrlValidator.REPOSITORY_URL_REGEX,
                 message = "HTML URL must be a valid https://github.com/<owner>/<repo> URL"
         )
         String htmlUrl,
@@ -36,4 +38,16 @@ public record ConnectGitHubRepositoryRequest(
         @Positive(message = "Installation ID must be positive")
         Long installationId
 ) {
+    @AssertTrue(message = "HTML URL owner and repository name must match ownerLogin and repositoryName")
+    public boolean isHtmlUrl() {
+        if (htmlUrl == null || htmlUrl.isBlank()
+                || ownerLogin == null || ownerLogin.isBlank()
+                || repositoryName == null || repositoryName.isBlank()) {
+            return true;
+        }
+        if (GitHubUrlValidator.parseRepositoryUrl(htmlUrl).isEmpty()) {
+            return true;
+        }
+        return GitHubUrlValidator.isRepositoryUrlConsistent(htmlUrl, ownerLogin, repositoryName);
+    }
 }

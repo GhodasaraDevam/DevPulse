@@ -1,7 +1,8 @@
+import logging
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,26 +39,64 @@ from events.schemas import (
 )
 
 
-def _is_newer_or_equal(candidate: datetime, current: datetime | None) -> bool:
-    """Return True if candidate is at least as recent as current (used for update events).
+logger = logging.getLogger(__name__)
 
-    Note: Without a producer-side per-aggregate sequence number, equal-timestamp
-    ordering between two genuine update events cannot be determined reliably.
-    """
+
+def _is_newer_or_equal(candidate: datetime, current: datetime | None) -> bool:
+    """Return True if candidate is at least as recent as current (legacy timestamp fallback)."""
     if current is None:
         return True
     return normalize_utc(candidate) >= normalize_utc(current)
 
 
 def _is_strictly_newer(candidate: datetime, current: datetime | None) -> bool:
-    """Return True only if current is unset or candidate is strictly newer than current.
-
-    Used by creation events so a late-arriving creation event never overwrites
-    state already established by a same-timestamp update/transition event.
-    """
+    """Return True only if current is unset or candidate is strictly newer than current."""
     if current is None:
         return True
     return normalize_utc(candidate) > normalize_utc(current)
+
+
+def _should_apply_event(
+    candidate_seq: int | None,
+    candidate_at: datetime,
+    current_seq: int | None,
+    current_at: datetime | None,
+    *,
+    is_creation: bool = False,
+    context: str = "",
+) -> bool:
+    """Determine whether an incoming event should update projection state.
+
+    Ordering precedence:
+    1. When both candidate and current have producer-assigned aggregateSequence,
+       compare sequences strictly (candidate_seq > current_seq).
+    2. When candidate has aggregateSequence and current does not (new projection,
+       stub, or legacy unsequenced state), apply and establish sequence ordering.
+    3. When candidate lacks aggregateSequence but current already has sequence
+       ordering, reject the state mutation: missing metadata is never proof of currency.
+    4. When neither has aggregateSequence (legacy compatibility), fall back to occurredAt.
+    """
+    if candidate_seq is not None and current_seq is not None:
+        return candidate_seq > current_seq
+    if candidate_seq is not None and current_seq is None:
+        return True
+    if candidate_seq is None and current_seq is not None:
+        logger.warning(
+            "Rejecting unsequenced legacy event against sequenced projection (%s)",
+            context or "unknown",
+        )
+        return False
+    if is_creation:
+        return _is_strictly_newer(candidate_at, current_at)
+    return _is_newer_or_equal(candidate_at, current_at)
+
+
+def _max_seq(a: int | None, b: int | None) -> int | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return max(a, b)
 
 
 class EventProjectionRepository:
@@ -73,12 +112,23 @@ class EventProjectionRepository:
         if existing is not None:
             return False
 
+        bind = self._session.get_bind()
+        is_sqlite = bind is not None and bind.dialect.name == "sqlite"
+        processed_seq: int | None = None
+        if is_sqlite:
+            max_seq = await self._session.scalar(
+                select(func.coalesce(func.max(ProcessedEvent.processed_seq), 0))
+            )
+            processed_seq = int(max_seq or 0) + 1
+
         record = ProcessedEvent(
             event_id=envelope.eventId,
             event_type=envelope.eventType,
             aggregate_type=envelope.aggregateType,
             aggregate_id=envelope.aggregateId,
             event_version=envelope.eventVersion,
+            aggregate_sequence=envelope.aggregateSequence,
+            processed_seq=processed_seq,
             occurred_at=envelope.occurredAt,
             processed_at=utcnow(),
         )
@@ -95,6 +145,7 @@ class EventProjectionRepository:
     ) -> None:
         ws = await self._session.get(WorkspaceProjection, payload.workspaceId)
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         if ws is None:
             ws = WorkspaceProjection(
                 workspace_id=payload.workspaceId,
@@ -103,25 +154,35 @@ class EventProjectionRepository:
                 is_deleted=envelope.eventType == "WORKSPACE_DELETED",
                 deleted_at=occurred_at if envelope.eventType == "WORKSPACE_DELETED" else None,
                 last_event_at=occurred_at,
+                last_event_sequence=seq,
             )
             self._session.add(ws)
             return
 
-        if _is_newer_or_equal(occurred_at, ws.last_event_at):
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            ws.last_event_sequence,
+            ws.last_event_at,
+            is_creation=envelope.eventType == "WORKSPACE_CREATED",
+            context=f"workspace:{payload.workspaceId}:{envelope.eventType}",
+        ):
             if payload.name is not None:
                 ws.name = payload.name
             if payload.slug is not None:
                 ws.slug = payload.slug
+            if envelope.eventType == "WORKSPACE_DELETED":
+                ws.is_deleted = True
+                ws.deleted_at = occurred_at
             ws.last_event_at = occurred_at
-        if envelope.eventType == "WORKSPACE_DELETED":
-            ws.is_deleted = True
-            ws.deleted_at = occurred_at
+            ws.last_event_sequence = _max_seq(ws.last_event_sequence, seq)
 
     async def apply_project_created(
         self, envelope: DomainEventEnvelope, payload: ProjectCreatedPayload
     ) -> None:
         proj = await self._session.get(ProjectProjection, payload.projectId)
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         if proj is None:
             proj = ProjectProjection(
                 project_id=payload.projectId,
@@ -130,18 +191,28 @@ class EventProjectionRepository:
                 project_key=payload.projectKey,
                 status=payload.status,
                 last_event_at=occurred_at,
+                last_event_sequence=seq,
             )
             self._session.add(proj)
             return
 
-        if proj.name is None or _is_strictly_newer(occurred_at, proj.last_event_at):
+        newer = _should_apply_event(
+            seq,
+            occurred_at,
+            proj.last_event_sequence,
+            proj.last_event_at,
+            is_creation=True,
+            context=f"project:{payload.projectId}:PROJECT_CREATED",
+        )
+        if proj.name is None or newer:
             proj.name = payload.name or proj.name
-        if proj.project_key is None or _is_strictly_newer(occurred_at, proj.last_event_at):
+        if proj.project_key is None or newer:
             proj.project_key = payload.projectKey or proj.project_key
-        if payload.status is not None and proj.status is None:
+        if payload.status is not None and (proj.status is None or newer):
             proj.status = payload.status
-        if _is_strictly_newer(occurred_at, proj.last_event_at):
+        if newer:
             proj.last_event_at = occurred_at
+            proj.last_event_sequence = _max_seq(proj.last_event_sequence, seq)
 
     async def apply_project_updated(
         self, envelope: DomainEventEnvelope, payload: ProjectUpdatedPayload
@@ -149,12 +220,20 @@ class EventProjectionRepository:
         proj = await self._get_or_create_project_stub(
             payload.projectId, payload.workspaceId, envelope.occurredAt
         )
-        if _is_newer_or_equal(envelope.occurredAt, proj.last_event_at):
+        seq = envelope.aggregateSequence
+        if _should_apply_event(
+            seq,
+            envelope.occurredAt,
+            proj.last_event_sequence,
+            proj.last_event_at,
+            context=f"project:{payload.projectId}:PROJECT_UPDATED",
+        ):
             if payload.name is not None:
                 proj.name = payload.name
             if payload.projectKey is not None:
                 proj.project_key = payload.projectKey
             proj.last_event_at = envelope.occurredAt
+            proj.last_event_sequence = _max_seq(proj.last_event_sequence, seq)
 
     async def apply_project_status_changed(
         self, envelope: DomainEventEnvelope, payload: ProjectStatusChangedPayload
@@ -162,11 +241,19 @@ class EventProjectionRepository:
         proj = await self._get_or_create_project_stub(
             payload.projectId, payload.workspaceId, envelope.occurredAt
         )
-        if _is_newer_or_equal(envelope.occurredAt, proj.last_event_at):
+        seq = envelope.aggregateSequence
+        if _should_apply_event(
+            seq,
+            envelope.occurredAt,
+            proj.last_event_sequence,
+            proj.last_event_at,
+            context=f"project:{payload.projectId}:PROJECT_STATUS_CHANGED",
+        ):
             proj.status = payload.toStatus
             if payload.projectKey is not None:
                 proj.project_key = payload.projectKey
             proj.last_event_at = envelope.occurredAt
+            proj.last_event_sequence = _max_seq(proj.last_event_sequence, seq)
 
     async def apply_project_deleted(
         self, envelope: DomainEventEnvelope, payload: ProjectDeletedPayload
@@ -174,15 +261,24 @@ class EventProjectionRepository:
         proj = await self._get_or_create_project_stub(
             payload.projectId, payload.workspaceId, envelope.occurredAt
         )
-        proj.is_deleted = True
-        proj.deleted_at = envelope.occurredAt
-        if _is_newer_or_equal(envelope.occurredAt, proj.last_event_at):
+        seq = envelope.aggregateSequence
+        if _should_apply_event(
+            seq,
+            envelope.occurredAt,
+            proj.last_event_sequence,
+            proj.last_event_at,
+            context=f"project:{payload.projectId}:PROJECT_DELETED",
+        ):
+            proj.is_deleted = True
+            proj.deleted_at = envelope.occurredAt
             proj.last_event_at = envelope.occurredAt
+            proj.last_event_sequence = _max_seq(proj.last_event_sequence, seq)
 
     async def apply_issue_created(
         self, envelope: DomainEventEnvelope, payload: IssueCreatedPayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         issue = await self._session.get(IssueProjection, payload.issueId)
         if issue is None:
             issue = IssueProjection(
@@ -201,6 +297,10 @@ class EventProjectionRepository:
                 priority_updated_at=occurred_at if payload.priority is not None else None,
                 assignee_updated_at=occurred_at,
                 last_event_at=occurred_at,
+                last_event_sequence=seq,
+                status_updated_sequence=seq,
+                priority_updated_sequence=seq if payload.priority is not None else None,
+                assignee_updated_sequence=seq,
             )
             self._session.add(issue)
         else:
@@ -208,25 +308,56 @@ class EventProjectionRepository:
                 issue.created_at = occurred_at
             if issue.issue_key is None:
                 issue.issue_key = payload.issueKey
-            if issue.title is None or _is_strictly_newer(occurred_at, issue.last_event_at):
+            newer_overall = _should_apply_event(
+                seq,
+                occurred_at,
+                issue.last_event_sequence,
+                issue.last_event_at,
+                is_creation=True,
+                context=f"issue:{payload.issueId}:ISSUE_CREATED",
+            )
+            if issue.title is None or newer_overall:
                 issue.title = payload.title or issue.title
             if issue.issue_type is None:
                 issue.issue_type = payload.issueType
             if issue.reporter_id is None:
                 issue.reporter_id = payload.reporterId
-            if _is_strictly_newer(occurred_at, issue.status_updated_at):
+            if _should_apply_event(
+                seq,
+                occurred_at,
+                issue.status_updated_sequence,
+                issue.status_updated_at,
+                is_creation=True,
+                context=f"issue:{payload.issueId}:ISSUE_CREATED.status",
+            ):
                 issue.status = payload.status
                 issue.status_updated_at = occurred_at
-            if payload.priority is not None and _is_strictly_newer(
-                occurred_at, issue.priority_updated_at
+                issue.status_updated_sequence = _max_seq(issue.status_updated_sequence, seq)
+            if payload.priority is not None and _should_apply_event(
+                seq,
+                occurred_at,
+                issue.priority_updated_sequence,
+                issue.priority_updated_at,
+                is_creation=True,
+                context=f"issue:{payload.issueId}:ISSUE_CREATED.priority",
             ):
                 issue.priority = payload.priority
                 issue.priority_updated_at = occurred_at
-            if _is_strictly_newer(occurred_at, issue.assignee_updated_at):
+                issue.priority_updated_sequence = _max_seq(issue.priority_updated_sequence, seq)
+            if _should_apply_event(
+                seq,
+                occurred_at,
+                issue.assignee_updated_sequence,
+                issue.assignee_updated_at,
+                is_creation=True,
+                context=f"issue:{payload.issueId}:ISSUE_CREATED.assignee",
+            ):
                 issue.assignee_id = payload.assigneeId
                 issue.assignee_updated_at = occurred_at
-            if _is_strictly_newer(occurred_at, issue.last_event_at):
+                issue.assignee_updated_sequence = _max_seq(issue.assignee_updated_sequence, seq)
+            if newer_overall:
                 issue.last_event_at = occurred_at
+                issue.last_event_sequence = _max_seq(issue.last_event_sequence, seq)
 
         self._session.add(
             IssueStatusHistory(
@@ -260,27 +391,50 @@ class EventProjectionRepository:
         issue = await self._get_or_create_issue_stub(
             payload.issueId, payload.workspaceId, payload.projectId, envelope.occurredAt
         )
-        if _is_newer_or_equal(envelope.occurredAt, issue.last_event_at):
+        seq = envelope.aggregateSequence
+        if _should_apply_event(
+            seq,
+            envelope.occurredAt,
+            issue.last_event_sequence,
+            issue.last_event_at,
+            context=f"issue:{payload.issueId}:ISSUE_UPDATED",
+        ):
             if payload.issueKey is not None:
                 issue.issue_key = payload.issueKey
             if payload.title is not None:
                 issue.title = payload.title
             issue.last_event_at = envelope.occurredAt
+            issue.last_event_sequence = _max_seq(issue.last_event_sequence, seq)
 
     async def apply_issue_status_changed(
         self, envelope: DomainEventEnvelope, payload: IssueStatusChangedPayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         issue = await self._get_or_create_issue_stub(
             payload.issueId, payload.workspaceId, payload.projectId, occurred_at
         )
         if payload.issueKey is not None and issue.issue_key is None:
             issue.issue_key = payload.issueKey
-        if _is_newer_or_equal(occurred_at, issue.status_updated_at):
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            issue.status_updated_sequence,
+            issue.status_updated_at,
+            context=f"issue:{payload.issueId}:ISSUE_STATUS_CHANGED",
+        ):
             issue.status = payload.toStatus
             issue.status_updated_at = occurred_at
-        if _is_newer_or_equal(occurred_at, issue.last_event_at):
+            issue.status_updated_sequence = _max_seq(issue.status_updated_sequence, seq)
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            issue.last_event_sequence,
+            issue.last_event_at,
+            context=f"issue:{payload.issueId}:ISSUE_STATUS_CHANGED.last",
+        ):
             issue.last_event_at = occurred_at
+            issue.last_event_sequence = _max_seq(issue.last_event_sequence, seq)
 
         self._session.add(
             IssueStatusHistory(
@@ -299,27 +453,57 @@ class EventProjectionRepository:
         self, envelope: DomainEventEnvelope, payload: IssuePriorityChangedPayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         issue = await self._get_or_create_issue_stub(
             payload.issueId, payload.workspaceId, payload.projectId, occurred_at
         )
-        if _is_newer_or_equal(occurred_at, issue.priority_updated_at):
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            issue.priority_updated_sequence,
+            issue.priority_updated_at,
+            context=f"issue:{payload.issueId}:ISSUE_PRIORITY_CHANGED",
+        ):
             issue.priority = payload.toPriority
             issue.priority_updated_at = occurred_at
-        if _is_newer_or_equal(occurred_at, issue.last_event_at):
+            issue.priority_updated_sequence = _max_seq(issue.priority_updated_sequence, seq)
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            issue.last_event_sequence,
+            issue.last_event_at,
+            context=f"issue:{payload.issueId}:ISSUE_PRIORITY_CHANGED.last",
+        ):
             issue.last_event_at = occurred_at
+            issue.last_event_sequence = _max_seq(issue.last_event_sequence, seq)
 
     async def apply_issue_assignee_changed(
         self, envelope: DomainEventEnvelope, payload: IssueAssigneeChangedPayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         issue = await self._get_or_create_issue_stub(
             payload.issueId, payload.workspaceId, payload.projectId, occurred_at
         )
-        if _is_newer_or_equal(occurred_at, issue.assignee_updated_at):
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            issue.assignee_updated_sequence,
+            issue.assignee_updated_at,
+            context=f"issue:{payload.issueId}:ISSUE_ASSIGNEE_CHANGED",
+        ):
             issue.assignee_id = payload.toAssigneeId
             issue.assignee_updated_at = occurred_at
-        if _is_newer_or_equal(occurred_at, issue.last_event_at):
+            issue.assignee_updated_sequence = _max_seq(issue.assignee_updated_sequence, seq)
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            issue.last_event_sequence,
+            issue.last_event_at,
+            context=f"issue:{payload.issueId}:ISSUE_ASSIGNEE_CHANGED.last",
+        ):
             issue.last_event_at = occurred_at
+            issue.last_event_sequence = _max_seq(issue.last_event_sequence, seq)
 
         self._session.add(
             IssueAssigneeHistory(
@@ -338,18 +522,27 @@ class EventProjectionRepository:
         self, envelope: DomainEventEnvelope, payload: IssueDeletedPayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         issue = await self._get_or_create_issue_stub(
             payload.issueId, payload.workspaceId, payload.projectId, occurred_at
         )
-        issue.is_deleted = True
-        issue.deleted_at = occurred_at
-        if _is_newer_or_equal(occurred_at, issue.last_event_at):
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            issue.last_event_sequence,
+            issue.last_event_at,
+            context=f"issue:{payload.issueId}:ISSUE_DELETED",
+        ):
+            issue.is_deleted = True
+            issue.deleted_at = occurred_at
             issue.last_event_at = occurred_at
+            issue.last_event_sequence = _max_seq(issue.last_event_sequence, seq)
 
     async def apply_sprint_created(
         self, envelope: DomainEventEnvelope, payload: SprintCreatedPayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         sprint = await self._session.get(SprintProjection, payload.sprintId)
         if sprint is None:
             sprint = SprintProjection(
@@ -361,29 +554,46 @@ class EventProjectionRepository:
                 start_date=payload.startDate,
                 end_date=payload.endDate,
                 last_event_at=occurred_at,
+                last_event_sequence=seq,
             )
             self._session.add(sprint)
             return
 
-        if sprint.name is None:
-            sprint.name = payload.name
-        if sprint.status is None:
-            sprint.status = payload.status or "PLANNED"
-        if sprint.start_date is None:
-            sprint.start_date = payload.startDate
-        if sprint.end_date is None:
-            sprint.end_date = payload.endDate
-        if _is_newer_or_equal(occurred_at, sprint.last_event_at):
+        newer = _should_apply_event(
+            seq,
+            occurred_at,
+            sprint.last_event_sequence,
+            sprint.last_event_at,
+            is_creation=True,
+            context=f"sprint:{payload.sprintId}:SPRINT_CREATED",
+        )
+        if sprint.name is None or newer:
+            sprint.name = payload.name or sprint.name
+        if sprint.status is None or newer:
+            sprint.status = payload.status or sprint.status or "PLANNED"
+        if sprint.start_date is None or newer:
+            sprint.start_date = payload.startDate or sprint.start_date
+        if sprint.end_date is None or newer:
+            sprint.end_date = payload.endDate or sprint.end_date
+        if newer:
             sprint.last_event_at = occurred_at
+            sprint.last_event_sequence = _max_seq(sprint.last_event_sequence, seq)
 
     async def apply_sprint_updated(
         self, envelope: DomainEventEnvelope, payload: SprintUpdatedPayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         sprint = await self._get_or_create_sprint_stub(
             payload.sprintId, payload.workspaceId, payload.projectId, occurred_at
         )
-        if _is_newer_or_equal(occurred_at, sprint.last_event_at):
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            sprint.last_event_sequence,
+            sprint.last_event_at,
+            context=f"sprint:{payload.sprintId}:SPRINT_UPDATED",
+        ):
             if payload.name is not None:
                 sprint.name = payload.name
             if payload.startDate is not None:
@@ -391,52 +601,92 @@ class EventProjectionRepository:
             if payload.endDate is not None:
                 sprint.end_date = payload.endDate
             sprint.last_event_at = occurred_at
+            sprint.last_event_sequence = _max_seq(sprint.last_event_sequence, seq)
 
     async def apply_sprint_started(
         self, envelope: DomainEventEnvelope, payload: SprintLifecyclePayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         sprint = await self._get_or_create_sprint_stub(
             payload.sprintId, payload.workspaceId, payload.projectId, occurred_at
         )
-        sprint.started_at = occurred_at
-        if sprint.status != "COMPLETED" and _is_newer_or_equal(occurred_at, sprint.last_event_at):
-            sprint.status = "ACTIVE"
-        if _is_newer_or_equal(occurred_at, sprint.last_event_at):
+        if sprint.started_at is None or _should_apply_event(
+            seq,
+            occurred_at,
+            sprint.last_event_sequence,
+            sprint.started_at,
+            context=f"sprint:{payload.sprintId}:SPRINT_STARTED.started_at",
+        ):
+            sprint.started_at = occurred_at
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            sprint.last_event_sequence,
+            sprint.last_event_at,
+            context=f"sprint:{payload.sprintId}:SPRINT_STARTED",
+        ):
+            if sprint.status != "COMPLETED":
+                sprint.status = "ACTIVE"
             if payload.name is not None:
                 sprint.name = payload.name
             sprint.last_event_at = occurred_at
+            sprint.last_event_sequence = _max_seq(sprint.last_event_sequence, seq)
 
     async def apply_sprint_completed(
         self, envelope: DomainEventEnvelope, payload: SprintLifecyclePayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         sprint = await self._get_or_create_sprint_stub(
             payload.sprintId, payload.workspaceId, payload.projectId, occurred_at
         )
-        sprint.completed_at = occurred_at
-        if _is_newer_or_equal(occurred_at, sprint.last_event_at):
+        if sprint.completed_at is None or _should_apply_event(
+            seq,
+            occurred_at,
+            sprint.last_event_sequence,
+            sprint.completed_at,
+            context=f"sprint:{payload.sprintId}:SPRINT_COMPLETED.completed_at",
+        ):
+            sprint.completed_at = occurred_at
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            sprint.last_event_sequence,
+            sprint.last_event_at,
+            context=f"sprint:{payload.sprintId}:SPRINT_COMPLETED",
+        ):
             sprint.status = "COMPLETED"
             if payload.name is not None:
                 sprint.name = payload.name
             sprint.last_event_at = occurred_at
+            sprint.last_event_sequence = _max_seq(sprint.last_event_sequence, seq)
 
     async def apply_sprint_deleted(
         self, envelope: DomainEventEnvelope, payload: SprintLifecyclePayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         sprint = await self._get_or_create_sprint_stub(
             payload.sprintId, payload.workspaceId, payload.projectId, occurred_at
         )
-        sprint.is_deleted = True
-        sprint.deleted_at = occurred_at
-        if _is_newer_or_equal(occurred_at, sprint.last_event_at):
+        if _should_apply_event(
+            seq,
+            occurred_at,
+            sprint.last_event_sequence,
+            sprint.last_event_at,
+            context=f"sprint:{payload.sprintId}:SPRINT_DELETED",
+        ):
+            sprint.is_deleted = True
+            sprint.deleted_at = occurred_at
             sprint.last_event_at = occurred_at
+            sprint.last_event_sequence = _max_seq(sprint.last_event_sequence, seq)
 
     async def apply_sprint_issue_assigned(
         self, envelope: DomainEventEnvelope, payload: SprintIssuePayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         await self._get_or_create_sprint_stub(
             payload.sprintId, payload.workspaceId, payload.projectId, occurred_at
         )
@@ -456,13 +706,21 @@ class EventProjectionRepository:
                     assigned_at=occurred_at,
                     is_active=True,
                     last_event_at=occurred_at,
+                    last_event_sequence=seq,
                 )
             )
-        elif _is_newer_or_equal(occurred_at, link.last_event_at):
+        elif _should_apply_event(
+            seq,
+            occurred_at,
+            link.last_event_sequence,
+            link.last_event_at,
+            context=f"sprint_issue:{payload.sprintId}:{payload.issueId}:ASSIGNED",
+        ):
             link.assigned_at = occurred_at
             link.removed_at = None
             link.is_active = True
             link.last_event_at = occurred_at
+            link.last_event_sequence = _max_seq(link.last_event_sequence, seq)
 
         self._session.add(
             SprintIssueHistory(
@@ -481,6 +739,7 @@ class EventProjectionRepository:
         self, envelope: DomainEventEnvelope, payload: SprintIssuePayload
     ) -> None:
         occurred_at = envelope.occurredAt
+        seq = envelope.aggregateSequence
         link = await self._session.get(
             SprintIssueProjection, (payload.sprintId, payload.issueId)
         )
@@ -494,12 +753,20 @@ class EventProjectionRepository:
                     removed_at=occurred_at,
                     is_active=False,
                     last_event_at=occurred_at,
+                    last_event_sequence=seq,
                 )
             )
-        elif _is_newer_or_equal(occurred_at, link.last_event_at):
+        elif _should_apply_event(
+            seq,
+            occurred_at,
+            link.last_event_sequence,
+            link.last_event_at,
+            context=f"sprint_issue:{payload.sprintId}:{payload.issueId}:REMOVED",
+        ):
             link.removed_at = occurred_at
             link.is_active = False
             link.last_event_at = occurred_at
+            link.last_event_sequence = _max_seq(link.last_event_sequence, seq)
 
         self._session.add(
             SprintIssueHistory(

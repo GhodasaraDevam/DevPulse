@@ -5,6 +5,8 @@ import com.devpulse.backend.issue.attachment.service.AttachmentOwnershipExceptio
 import com.devpulse.backend.issue.attachment.service.AttachmentStorageException;
 import com.devpulse.backend.issue.attachment.service.InvalidAttachmentException;
 import com.devpulse.backend.issue.attachment.service.IssueAttachmentNotFoundException;
+import com.devpulse.backend.issue.attachment.service.StorageCleanupTaskConflictException;
+import com.devpulse.backend.issue.attachment.service.StorageCleanupTaskNotFoundException;
 import com.devpulse.backend.issue.comment.service.CommentOwnershipException;
 import com.devpulse.backend.issue.comment.service.IssueCommentNotFoundException;
 import com.devpulse.backend.issue.service.DuplicateIssueLabelException;
@@ -76,7 +78,8 @@ public class IssueExceptionHandler {
             IssueNotFoundException.class,
             IssueLabelNotFoundException.class,
             IssueCommentNotFoundException.class,
-            IssueAttachmentNotFoundException.class
+            IssueAttachmentNotFoundException.class,
+            StorageCleanupTaskNotFoundException.class
     })
     public ResponseEntity<ApiErrorResponse> handleNotFound(RuntimeException ex) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -95,7 +98,8 @@ public class IssueExceptionHandler {
 
     @ExceptionHandler({
             DuplicateIssueLabelException.class,
-            InvalidIssueTransitionException.class
+            InvalidIssueTransitionException.class,
+            StorageCleanupTaskConflictException.class
     })
     public ResponseEntity<ApiErrorResponse> handleConflict(RuntimeException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT)

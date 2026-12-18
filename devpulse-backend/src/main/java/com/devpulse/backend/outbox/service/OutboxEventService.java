@@ -45,9 +45,12 @@ public class OutboxEventService {
                 ? Collections.emptyMap()
                 : new LinkedHashMap<>(payload);
 
+        long aggregateSequence = outboxEventRepository.nextAggregateSequence(aggregateType, aggregateId);
+
         OutboxEvent event = new OutboxEvent(
                 aggregateType,
                 aggregateId,
+                aggregateSequence,
                 eventType,
                 eventVersion,
                 safePayload,

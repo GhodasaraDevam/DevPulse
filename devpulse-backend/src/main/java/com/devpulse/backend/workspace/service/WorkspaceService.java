@@ -1,7 +1,11 @@
 package com.devpulse.backend.workspace.service;
 
+import com.devpulse.backend.issue.attachment.repository.IssueAttachmentRepository;
+import com.devpulse.backend.issue.attachment.repository.IssueAttachmentRepository.WorkspaceAttachmentStorageKey;
+import com.devpulse.backend.issue.attachment.repository.StorageCleanupTaskRepository;
 import com.devpulse.backend.outbox.dto.DomainEventTypes;
 import com.devpulse.backend.outbox.service.OutboxEventService;
+import com.devpulse.backend.project.repository.ProjectRepository;
 import com.devpulse.backend.user.entity.User;
 import com.devpulse.backend.user.repository.UserRepository;
 import com.devpulse.backend.workspace.dto.AddWorkspaceMemberRequest;
@@ -15,6 +19,7 @@ import com.devpulse.backend.workspace.entity.WorkspaceMember;
 import com.devpulse.backend.workspace.entity.WorkspaceRole;
 import com.devpulse.backend.workspace.repository.WorkspaceMemberRepository;
 import com.devpulse.backend.workspace.repository.WorkspaceRepository;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -42,6 +47,9 @@ public class WorkspaceService {
     private final WorkspaceAuthorizationService authorizationService;
     private final OutboxEventService outboxEventService;
     private final TransactionTemplate transactionTemplate;
+    private final IssueAttachmentRepository issueAttachmentRepository;
+    private final StorageCleanupTaskRepository storageCleanupTaskRepository;
+    private final ProjectRepository projectRepository;
 
     public WorkspaceService(
             WorkspaceRepository workspaceRepository,
@@ -49,7 +57,10 @@ public class WorkspaceService {
             UserRepository userRepository,
             WorkspaceAuthorizationService authorizationService,
             OutboxEventService outboxEventService,
-            PlatformTransactionManager transactionManager
+            PlatformTransactionManager transactionManager,
+            IssueAttachmentRepository issueAttachmentRepository,
+            StorageCleanupTaskRepository storageCleanupTaskRepository,
+            ProjectRepository projectRepository
     ) {
         this.workspaceRepository = workspaceRepository;
         this.workspaceMemberRepository = workspaceMemberRepository;
@@ -57,6 +68,9 @@ public class WorkspaceService {
         this.authorizationService = authorizationService;
         this.outboxEventService = outboxEventService;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.issueAttachmentRepository = issueAttachmentRepository;
+        this.storageCleanupTaskRepository = storageCleanupTaskRepository;
+        this.projectRepository = projectRepository;
     }
 
     public WorkspaceResponse createWorkspace(UUID creatorId, CreateWorkspaceRequest request) {
@@ -176,6 +190,32 @@ public class WorkspaceService {
         authorizationService.requireAdmin(workspaceId, actorUserId);
         Workspace workspace = workspaceRepository.findByIdForUpdate(workspaceId)
                 .orElseThrow(() -> new WorkspaceNotFoundException("Workspace not found"));
+
+        // Lock order: Workspace -> Projects (ascending id) to serialize with upload/issue/project paths without deadlock.
+        projectRepository.findAllByWorkspaceIdOrderByIdAscForUpdate(workspaceId);
+
+        List<WorkspaceAttachmentStorageKey> attachmentKeys =
+                issueAttachmentRepository.findStorageKeysByWorkspaceId(workspaceId);
+        if (!attachmentKeys.isEmpty()) {
+            Map<String, UUID> uniqueKeysToProject = new LinkedHashMap<>();
+            for (WorkspaceAttachmentStorageKey item : attachmentKeys) {
+                if (item != null
+                        && item.getProjectId() != null
+                        && item.getStorageKey() != null
+                        && !item.getStorageKey().isBlank()) {
+                    uniqueKeysToProject.putIfAbsent(item.getStorageKey(), item.getProjectId());
+                }
+            }
+            Instant now = Instant.now();
+            for (Map.Entry<String, UUID> entry : uniqueKeysToProject.entrySet()) {
+                storageCleanupTaskRepository.insertIgnoreConflict(
+                        workspaceId,
+                        entry.getValue(),
+                        entry.getKey(),
+                        now
+                );
+            }
+        }
 
         Map<String, Object> eventPayload = new LinkedHashMap<>();
         eventPayload.put("workspaceId", workspace.getId().toString());
