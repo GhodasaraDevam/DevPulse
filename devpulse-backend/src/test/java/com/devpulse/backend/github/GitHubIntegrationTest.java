@@ -65,7 +65,8 @@ import org.springframework.web.context.WebApplicationContext;
 
 @SpringBootTest(properties = {
         "app.outbox.enabled=false",
-        "app.github.worker-enabled=false"
+        "app.github.worker-enabled=false",
+        "spring.task.scheduling.enabled=false"
 })
 @ActiveProfiles("dev")
 class GitHubIntegrationTest {

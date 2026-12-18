@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow synthetic test secrets and local dev-only example placeholders"
+paths = [
+  '''^devpulse-analytics/tests/''',
+  '''^devpulse-backend/src/test/''',
+  '''^devpulse-backend/src/main/resources/application-dev\.properties$''',
+  '''\.env(\.[^/]+)?\.example$''',
+]
