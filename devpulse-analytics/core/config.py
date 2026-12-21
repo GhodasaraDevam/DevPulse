@@ -1,5 +1,6 @@
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -79,11 +80,29 @@ class Settings(BaseSettings):
 
     @property
     def sync_database_url(self) -> str:
-        if self.database_url.startswith("postgresql+asyncpg://"):
-            return self.database_url.replace("postgresql+asyncpg://", "postgresql+psycopg://", 1)
-        if self.database_url.startswith("sqlite+aiosqlite://"):
-            return self.database_url.replace("sqlite+aiosqlite://", "sqlite://", 1)
-        return self.database_url
+        url = self.database_url
+        if url.startswith("sqlite+aiosqlite://"):
+            return url.replace("sqlite+aiosqlite://", "sqlite://", 1)
+        if not url.startswith("postgresql+asyncpg://"):
+            return url
+
+        parts = urlsplit(url)
+        query_items = parse_qsl(parts.query, keep_blank_values=True)
+        has_sslmode = any(key.lower() == "sslmode" for key, _ in query_items)
+        mapped_items: list[tuple[str, str]] = []
+        for key, value in query_items:
+            if key.lower() == "ssl" and not has_sslmode:
+                mapped_items.append(("sslmode", value))
+            else:
+                mapped_items.append((key, value))
+
+        return urlunsplit((
+            "postgresql+psycopg",
+            parts.netloc,
+            parts.path,
+            urlencode(mapped_items),
+            parts.fragment,
+        ))
 
     @staticmethod
     def _contains_placeholder_or_dev_secret(value: str) -> bool:
