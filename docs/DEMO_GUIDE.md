@@ -124,26 +124,29 @@ A practical, verified **5–7 minute** demonstration script and pre-demo runbook
 | **Issue Attachments** | Backend MinIO storage + async cleanup (`storage_cleanup_tasks`) and frontend `IssueAttachmentsSection` UI (`GET .../attachments` + Vitest tests) | Live browser file upload/download/delete still requires a manual browser sanity check (automated Chrome MCP `upload_file` was restricted by MCP workspace-root policy) |
 | **GitHub Integration** | Manual repository connection, validation, disconnect, and Webhook Delivery Health UI | GitHub App OAuth and live webhook delivery are not demonstrated locally (`GITHUB_APP_ENABLED=false`, no public webhook tunnel) |
 | **CI / Release** | Unified 6-job workflow in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) and production Compose stack in [`docker-compose.prod.yml`](../docker-compose.prod.yml) | Remote GitHub Actions CI execution and final release sign-off remain pending until pushed/triggered on GitHub |
-| **Live Production QA (Free Tier)** | Verified on Vercel + Render (`DevPulse Production QA`, `DPQA`, `DPQA-1` in `TODO`, `Production Verification Sprint`), 5 analytics events (`duplicate_count=0`, `dead_lettered_count=0`), 6 analytics endpoints HTTP 200, dashboard verified, WebSocket HTTP handshake verified, compiled bundle verified (`wss://devpulse-backend-idiu.onrender.com/ws`) | Browser-level STOMP `CONNECT`/`CONNECTED`/`SUBSCRIBE`/`MESSAGE` frame verification is **NOT TESTED / UNOBSERVABLE** (manual Chrome DevTools `Network → WS` confirmation required); Render Free services may cold-start after inactivity |
+| **Live Production QA (Free Tier)** | Verified on Vercel + Render (`DevPulse Production QA`, `DPQA`, `DPQA-1` transitioned `TODO → IN_PROGRESS`, `Production Verification Sprint`), live `ISSUE_STATUS_CHANGED` event processed (`processed_count: 0 → 1`, `duplicate_count=0`, `ignored_count=0`, `dead_lettered_count=0`, `last_error: null`), Team Workload updated `{"TODO": 1} → {"IN_PROGRESS": 1}`, 6 analytics endpoints HTTP 200, embedded Tomcat `11.0.29` live (`eba8e07`), `DevPulse CI` #14 **6/6 PASS** (Trivy `0` HIGH/CRITICAL) | Browser-level STOMP `CONNECT`/`CONNECTED`/`SUBSCRIBE`/`MESSAGE` frame verification is **NOT TESTED / UNOBSERVABLE** via Chrome DevTools MCP (manual `Network → WS` confirmation required); Render Free services may spin down after inactivity |
 
 ---
 
 ## 3A. Live Production Deployment Snapshot (2026-12-26)
 
-- **Frontend (Vercel):** `https://devpulse-frontend-beige.vercel.app` (rewrites `/api/*` → backend and `/analytics/*` → analytics via [`vercel.json`](../devpulse-frontend/vercel.json))
-- **Backend (Render Free):** `https://devpulse-backend-idiu.onrender.com`
-- **Analytics (Render Free):** `https://devpulse-analytics-z0vw.onrender.com`
+- **Frontend (Vercel):** `https://devpulse-frontend-beige.vercel.app` (`eba8e07`, `Ready`; rewrites `/api/*` → backend and `/analytics/*` → analytics via [`vercel.json`](../devpulse-frontend/vercel.json))
+- **Backend (Render Free):** `https://devpulse-backend-idiu.onrender.com` (`eba8e07`, `Live`, embedded Apache Tomcat **`11.0.29`** resolving `CVE-2026-118028`)
+- **Analytics (Render Free):** `https://devpulse-analytics-z0vw.onrender.com` (`1dbd83b`, `Live`, RabbitMQ consumer active)
+- **CI / Security:** `DevPulse CI` [#14](https://github.com/GhodasaraDevam/DevPulse/actions/runs/51913791598) (`eba8e07`) — **6/6 jobs passed**, Trivy `0` HIGH/CRITICAL vulnerabilities across backend, analytics, and frontend.
 - **Verified Production QA Dataset:**
   - Workspace: `DevPulse Production QA` (`ba452540-2dfb-4462-8099-5f39f4616ca9`)
   - Project: `Production Verification` (`DPQA`, `eb1cef0d-5ea6-4a74-9034-dbb9aaab2e67`)
-  - Sprint: `Production Verification Sprint`
-  - Issue: `DPQA-1` (`0bbc52bb-8631-4379-b522-9c4f189e3671`) — final status `TODO`
-- **Verified Pipeline & Dashboard:**
-  - Analytics consumer processed **5 events** (`duplicate_count=0`, `dead_lettered_count=0`).
-  - All **6 analytics endpoints** returned HTTP `200`.
-  - Dashboard displayed `DPQA-1` and `Production Verification Sprint` accurately.
+  - Sprint: `Production Verification Sprint` (`PLANNED`, `2026-12-26` – `2027-01-09`)
+  - Issue: `DPQA-1` (`0bbc52bb-8631-4379-b522-9c4f189e3671`) — `Verify production analytics event processing` (final status **`IN_PROGRESS`**)
+- **Verified Production E2E Pipeline & Dashboard:**
+  - `DPQA-1` transitioned **once** from `TODO` → `IN_PROGRESS` (`PATCH .../status [200]`); activity entry recorded (`changed status from TODO to IN_PROGRESS`).
+  - Analytics consumer processed `ISSUE_STATUS_CHANGED` (`event_id: 6c4224bb-ed09-402a-9ae7-8abff754f770`, `aggregate_id: 0bbc52bb-8631-4379-b522-9c4f189e3671`).
+  - Post-transition counters: `processed_count: 0 → 1`, `duplicate_count: 0`, `ignored_count: 0`, `dead_lettered_count: 0`, `last_error: null`.
+  - All **6 analytics endpoints** returned HTTP `200`; **Team Workload** `by_status` updated live from `{"TODO": 1}` → `{"IN_PROGRESS": 1}`.
+  - Initial QA baseline previously processed 5 events with `duplicate_count=0` and `dead_lettered_count=0`.
 - **WebSocket / STOMP Status:**
-  - Compiled production bundle (`index-CmpWxxvg.js`, commit `fb38f3c4de8f5c5885127d85866ffc2d8ed2aff1`): **Verified** — contains `wss://devpulse-backend-idiu.onrender.com/ws` with no incorrect frontend-host fallback (`devpulse-frontend-beige` absent; Vercel `VITE_WS_URL` configured for Production/Preview before the build).
+  - Compiled production bundle (`index-CmpWxxvg.js`, verified on `fb38f3c`+): **Verified** — contains `wss://devpulse-backend-idiu.onrender.com/ws` with no incorrect frontend-host fallback (`devpulse-frontend-beige` absent; Vercel `VITE_WS_URL` configured for Production/Preview).
   - WebSocket HTTP upgrade handshake: **Verified** (previously).
   - Browser-level STOMP `CONNECT` / `CONNECTED` / `SUBSCRIBE` / `MESSAGE` frames: **NOT TESTED / UNOBSERVABLE** — Chrome DevTools MCP `list_network_requests` does not expose a WebSocket resource-type filter or STOMP frame inspector, and script evaluation is disabled (no WS/STOMP errors were observed in Console). Confirm manually in Chrome DevTools (`Network → WS`).
 - **Operational Caveat:** Render Free services spin down after inactivity; allow cold-start time on the first API or analytics request before starting a live demo.
