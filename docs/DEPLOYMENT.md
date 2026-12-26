@@ -76,3 +76,40 @@ For MinIO attachments, back up the `devpulse_prod_minio_data` volume while `back
 | **`backend` fails `ProductionConfigValidator`** | Container exits immediately without printing secrets; `analytics` and `frontend` wait. | Inspect `logs backend`, fix `.env.prod`, run `up -d`. |
 | **PostgreSQL / RabbitMQ / MinIO temporary outage** | `backend` and `analytics` readiness probes fail; outbox events remain durable in `public.outbox_events` and retry on recovery. | Restore failing dependency; verify `/actuator/health/readiness` and `/health/ready` recover. |
 | **Remote CI Execution** | Not yet triggered remotely (see [CICD.md](CICD.md)). | Commit/push to a PR targeting `main` (or `main`) and inspect the `DevPulse CI` workflow run on GitHub. |
+
+---
+
+## 6. Free-Tier Cloud Deployment & Production QA (2026-12-26)
+
+### Architecture & Live URLs
+
+| Component | Platform | Production URL |
+| --- | --- | --- |
+| **Frontend** (`devpulse-frontend`) | Vercel | `https://devpulse-frontend-beige.vercel.app` |
+| **Backend** (`devpulse-backend`) | Render Free | `https://devpulse-backend-idiu.onrender.com` |
+| **Analytics** (`devpulse-analytics`) | Render Free | `https://devpulse-analytics-z0vw.onrender.com` |
+
+- [`devpulse-frontend/vercel.json`](../devpulse-frontend/vercel.json) proxies `/api/:path*` → Render backend and `/analytics/:path*` → Render analytics, with SPA fallback `/(.*)` → `/index.html`.
+- Vercel rewrites do **not** proxy WebSockets (`/ws`). For browser real-time STOMP connections in production, `VITE_WS_URL` must be configured at Vercel build time as `wss://devpulse-backend-idiu.onrender.com/ws` (otherwise `resolveWebSocketBrokerUrl()` falls back to same-origin `wss://<frontend-host>/ws`).
+
+### Verified Production QA Dataset
+
+- **Workspace:** `DevPulse Production QA` (`ba452540-2dfb-4462-8099-5f39f4616ca9`)
+- **Project:** `Production Verification` (`DPQA`, `eb1cef0d-5ea6-4a74-9034-dbb9aaab2e67`)
+- **Sprint:** `Production Verification Sprint`
+- **Issue:** `DPQA-1` (`0bbc52bb-8631-4379-b522-9c4f189e3671`) — final status `TODO`
+
+### QA Verification Results
+
+- **Analytics consumer:** Processed **5 events** with `duplicate_count=0` and `dead_lettered_count=0`.
+- **Analytics API:** All **6 analytics endpoints** returned HTTP `200`.
+- **Dashboard:** Displayed the QA issue (`DPQA-1`) and sprint (`Production Verification Sprint`) correctly.
+- **WebSocket HTTP handshake:** Previously verified.
+- **Compiled production bundle (`index-CmpWxxvg.js`, commit `fb38f3c4de8f5c5885127d85866ffc2d8ed2aff1`):** **Verified** — `VITE_WS_URL` is baked as `wss://devpulse-backend-idiu.onrender.com/ws` with no incorrect frontend-host fallback (`devpulse-frontend-beige` absent). The Vercel env var (`Production and Preview`, stored as a write-only Secret) was added at `2026-12-26 05:43:54 AM UTC`, 1m 12s before the `05:45:06 AM UTC` Production build.
+- **Browser-level STOMP verification (`CONNECT` / `CONNECTED` / `SUBSCRIBE` / `MESSAGE`):** **NOT TESTED / UNOBSERVABLE** — Chrome DevTools MCP `list_network_requests` does not expose a dedicated WebSocket resource filter or STOMP frame inspector, and script evaluation is restricted. Zero `ws://`/`wss://` requests and zero WS/STOMP errors appeared in Console/unfiltered MCP request logs across `/overview`, `/issues`, and `/notifications`. Confirm manually in Chrome DevTools UI (`Network → WS`).
+
+### Operational Caveats (Render Free Tier)
+
+- **Cold starts:** Render Free web services spin down after idle periods; the first request after inactivity incurs noticeable startup latency (and background consumers may briefly lag until the service wakes).
+- **WebSocket reconnects:** During backend spin-down/cold starts, STOMP clients reconnect with exponential backoff (`WebSocketManager`).
+- **QA data retention:** Preserve the four production QA records above (`DevPulse Production QA`, `DPQA`, `Production Verification Sprint`, `DPQA-1`) unless intentionally retiring the QA workspace.

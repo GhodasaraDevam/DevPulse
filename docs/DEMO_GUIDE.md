@@ -124,6 +124,29 @@ A practical, verified **5–7 minute** demonstration script and pre-demo runbook
 | **Issue Attachments** | Backend MinIO storage + async cleanup (`storage_cleanup_tasks`) and frontend `IssueAttachmentsSection` UI (`GET .../attachments` + Vitest tests) | Live browser file upload/download/delete still requires a manual browser sanity check (automated Chrome MCP `upload_file` was restricted by MCP workspace-root policy) |
 | **GitHub Integration** | Manual repository connection, validation, disconnect, and Webhook Delivery Health UI | GitHub App OAuth and live webhook delivery are not demonstrated locally (`GITHUB_APP_ENABLED=false`, no public webhook tunnel) |
 | **CI / Release** | Unified 6-job workflow in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) and production Compose stack in [`docker-compose.prod.yml`](../docker-compose.prod.yml) | Remote GitHub Actions CI execution and final release sign-off remain pending until pushed/triggered on GitHub |
+| **Live Production QA (Free Tier)** | Verified on Vercel + Render (`DevPulse Production QA`, `DPQA`, `DPQA-1` in `TODO`, `Production Verification Sprint`), 5 analytics events (`duplicate_count=0`, `dead_lettered_count=0`), 6 analytics endpoints HTTP 200, dashboard verified, WebSocket HTTP handshake verified, compiled bundle verified (`wss://devpulse-backend-idiu.onrender.com/ws`) | Browser-level STOMP `CONNECT`/`CONNECTED`/`SUBSCRIBE`/`MESSAGE` frame verification is **NOT TESTED / UNOBSERVABLE** (manual Chrome DevTools `Network → WS` confirmation required); Render Free services may cold-start after inactivity |
+
+---
+
+## 3A. Live Production Deployment Snapshot (2026-12-26)
+
+- **Frontend (Vercel):** `https://devpulse-frontend-beige.vercel.app` (rewrites `/api/*` → backend and `/analytics/*` → analytics via [`vercel.json`](../devpulse-frontend/vercel.json))
+- **Backend (Render Free):** `https://devpulse-backend-idiu.onrender.com`
+- **Analytics (Render Free):** `https://devpulse-analytics-z0vw.onrender.com`
+- **Verified Production QA Dataset:**
+  - Workspace: `DevPulse Production QA` (`ba452540-2dfb-4462-8099-5f39f4616ca9`)
+  - Project: `Production Verification` (`DPQA`, `eb1cef0d-5ea6-4a74-9034-dbb9aaab2e67`)
+  - Sprint: `Production Verification Sprint`
+  - Issue: `DPQA-1` (`0bbc52bb-8631-4379-b522-9c4f189e3671`) — final status `TODO`
+- **Verified Pipeline & Dashboard:**
+  - Analytics consumer processed **5 events** (`duplicate_count=0`, `dead_lettered_count=0`).
+  - All **6 analytics endpoints** returned HTTP `200`.
+  - Dashboard displayed `DPQA-1` and `Production Verification Sprint` accurately.
+- **WebSocket / STOMP Status:**
+  - Compiled production bundle (`index-CmpWxxvg.js`, commit `fb38f3c4de8f5c5885127d85866ffc2d8ed2aff1`): **Verified** — contains `wss://devpulse-backend-idiu.onrender.com/ws` with no incorrect frontend-host fallback (`devpulse-frontend-beige` absent; Vercel `VITE_WS_URL` configured for Production/Preview before the build).
+  - WebSocket HTTP upgrade handshake: **Verified** (previously).
+  - Browser-level STOMP `CONNECT` / `CONNECTED` / `SUBSCRIBE` / `MESSAGE` frames: **NOT TESTED / UNOBSERVABLE** — Chrome DevTools MCP `list_network_requests` does not expose a WebSocket resource-type filter or STOMP frame inspector, and script evaluation is disabled (no WS/STOMP errors were observed in Console). Confirm manually in Chrome DevTools (`Network → WS`).
+- **Operational Caveat:** Render Free services spin down after inactivity; allow cold-start time on the first API or analytics request before starting a live demo.
 
 ---
 
