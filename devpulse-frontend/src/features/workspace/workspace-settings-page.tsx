@@ -35,6 +35,7 @@ import { useActiveWorkspace } from '@/features/workspace/hooks/use-active-worksp
 import {
   useDeleteWorkspaceMutation,
   useRemoveWorkspaceMemberMutation,
+  useUpdateWorkspaceMemberQaRoleMutation,
   useUpdateWorkspaceMemberRoleMutation,
   useUpdateWorkspaceMutation,
   useWorkspaceMembersQuery,
@@ -42,7 +43,12 @@ import {
 import { normalizeApiError } from '@/lib/api-error'
 import { getInitials } from '@/lib/utils'
 import type { NormalizedApiError } from '@/types/auth'
-import type { WorkspaceMemberResponse, WorkspaceResponse, WorkspaceRole } from '@/types/workspace'
+import type {
+  QaRole,
+  WorkspaceMemberResponse,
+  WorkspaceResponse,
+  WorkspaceRole,
+} from '@/types/workspace'
 
 interface EditFieldErrors {
   name?: string
@@ -306,6 +312,7 @@ export function WorkspaceSettingsPage() {
 
   const membersQuery = useWorkspaceMembersQuery(workspaceId ?? undefined, Boolean(workspace))
   const updateMemberRole = useUpdateWorkspaceMemberRoleMutation(workspaceId ?? '')
+  const updateMemberQaRole = useUpdateWorkspaceMemberQaRoleMutation(workspaceId ?? '')
   const removeMember = useRemoveWorkspaceMemberMutation(workspaceId ?? '')
   const deleteWorkspace = useDeleteWorkspaceMutation(workspaceId ?? '')
 
@@ -513,6 +520,41 @@ export function WorkspaceSettingsPage() {
                   <div className="flex items-center gap-2 pl-10 sm:pl-0">
                     {isAdmin ? (
                       <>
+                        <label htmlFor={`qa-role-select-${member.userId}`} className="sr-only">
+                          QA role for {member.fullName}
+                        </label>
+                        {member.role === 'ADMIN' ? (
+                          <Badge variant="brand" title="Workspace ADMIN grants implicit QA Admin permissions">
+                            QA: ADMIN (implicit)
+                          </Badge>
+                        ) : (
+                          <select
+                            id={`qa-role-select-${member.userId}`}
+                            value={member.qaRole ?? 'NONE'}
+                            disabled={updateMemberQaRole.isPending}
+                            onChange={(e) => {
+                              const nextQaRole = e.target.value as QaRole
+                              if (nextQaRole === member.qaRole) return
+                              setRoleChangeError(null)
+                              updateMemberQaRole.mutate(
+                                { userId: member.userId, payload: { qaRole: nextQaRole } },
+                                {
+                                  onError: (err) => {
+                                    setRoleChangeError(normalizeApiError(err).message)
+                                  },
+                                },
+                              )
+                            }}
+                            className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 shadow-xs transition-colors focus-visible:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/20"
+                          >
+                            <option value="NONE">QA: NONE</option>
+                            <option value="QA">QA: QA</option>
+                            <option value="QA_LEAD">QA: QA_LEAD</option>
+                            <option value="DEVELOPER">QA: DEVELOPER</option>
+                            <option value="PROJECT_MANAGER">QA: PROJECT_MANAGER</option>
+                          </select>
+                        )}
+
                         <label htmlFor={`role-select-${member.userId}`} className="sr-only">
                           Role for {member.fullName}
                         </label>
@@ -547,7 +589,12 @@ export function WorkspaceSettingsPage() {
                         </Button>
                       </>
                     ) : (
-                      <WorkspaceRoleBadge role={member.role} />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <WorkspaceRoleBadge role={member.role} />
+                        <Badge variant={member.effectiveQaRole === 'ADMIN' ? 'brand' : 'outline'}>
+                          QA: {member.effectiveQaRole ?? member.qaRole ?? 'NONE'}
+                        </Badge>
+                      </div>
                     )}
                   </div>
                 </li>

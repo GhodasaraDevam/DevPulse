@@ -1,5 +1,6 @@
 package com.devpulse.backend.workspace.repository;
 
+import com.devpulse.backend.workspace.entity.QaRole;
 import com.devpulse.backend.workspace.entity.WorkspaceMember;
 import com.devpulse.backend.workspace.entity.WorkspaceMemberId;
 import com.devpulse.backend.workspace.entity.WorkspaceRole;
@@ -23,6 +24,9 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
 
     @EntityGraph(attributePaths = {"user"})
     List<WorkspaceMember> findByIdWorkspaceIdAndRoleIn(UUID workspaceId, Collection<WorkspaceRole> roles);
+
+    @EntityGraph(attributePaths = {"user"})
+    List<WorkspaceMember> findByIdWorkspaceIdAndQaRoleIn(UUID workspaceId, Collection<QaRole> qaRoles);
 
     Optional<WorkspaceMember> findByIdWorkspaceIdAndIdUserId(UUID workspaceId, UUID userId);
 

@@ -11,6 +11,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from api.health import router as health_router
 from api.v1.analytics import router as analytics_v1_router
 from api.v1.operations import router as analytics_operations_router
+from api.v1.qa_analytics import router as qa_analytics_v1_router
 from consumers.rabbitmq_consumer import RabbitMQAnalyticsConsumer
 from core.config import Settings, get_settings
 from core.logging import configure_logging, normalize_request_id, request_id_var
@@ -96,6 +97,7 @@ def create_app(
     app.include_router(health_router)
     app.include_router(analytics_v1_router)
     app.include_router(analytics_operations_router)
+    app.include_router(qa_analytics_v1_router)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:

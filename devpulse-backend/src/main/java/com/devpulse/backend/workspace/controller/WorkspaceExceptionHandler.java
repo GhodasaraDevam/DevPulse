@@ -1,6 +1,7 @@
 package com.devpulse.backend.workspace.controller;
 
 import com.devpulse.backend.auth.dto.ApiErrorResponse;
+import com.devpulse.backend.defect.service.DefectConflictException;
 import com.devpulse.backend.workspace.service.DuplicateWorkspaceMemberException;
 import com.devpulse.backend.workspace.service.FinalAdminException;
 import com.devpulse.backend.workspace.service.InsufficientWorkspaceRoleException;
@@ -64,7 +65,8 @@ public class WorkspaceExceptionHandler {
 
     @ExceptionHandler({
             DuplicateWorkspaceMemberException.class,
-            FinalAdminException.class
+            FinalAdminException.class,
+            DefectConflictException.class
     })
     public ResponseEntity<ApiErrorResponse> handleConflict(RuntimeException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT)

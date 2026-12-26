@@ -1,5 +1,7 @@
 package com.devpulse.backend.project.service;
 
+import com.devpulse.backend.defect.repository.DefectRepository;
+import com.devpulse.backend.defect.service.DefectConflictException;
 import com.devpulse.backend.issue.attachment.repository.IssueAttachmentRepository;
 import com.devpulse.backend.issue.attachment.repository.StorageCleanupTaskRepository;
 import com.devpulse.backend.outbox.dto.DomainEventTypes;
@@ -42,6 +44,24 @@ public class ProjectService {
     private final OutboxEventService outboxEventService;
     private final IssueAttachmentRepository issueAttachmentRepository;
     private final StorageCleanupTaskRepository storageCleanupTaskRepository;
+    private final DefectRepository defectRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ProjectService(
+            ProjectRepository projectRepository,
+            WorkspaceAuthorizationService authorizationService,
+            OutboxEventService outboxEventService,
+            IssueAttachmentRepository issueAttachmentRepository,
+            StorageCleanupTaskRepository storageCleanupTaskRepository,
+            DefectRepository defectRepository
+    ) {
+        this.projectRepository = projectRepository;
+        this.authorizationService = authorizationService;
+        this.outboxEventService = outboxEventService;
+        this.issueAttachmentRepository = issueAttachmentRepository;
+        this.storageCleanupTaskRepository = storageCleanupTaskRepository;
+        this.defectRepository = defectRepository;
+    }
 
     public ProjectService(
             ProjectRepository projectRepository,
@@ -50,11 +70,14 @@ public class ProjectService {
             IssueAttachmentRepository issueAttachmentRepository,
             StorageCleanupTaskRepository storageCleanupTaskRepository
     ) {
-        this.projectRepository = projectRepository;
-        this.authorizationService = authorizationService;
-        this.outboxEventService = outboxEventService;
-        this.issueAttachmentRepository = issueAttachmentRepository;
-        this.storageCleanupTaskRepository = storageCleanupTaskRepository;
+        this(
+                projectRepository,
+                authorizationService,
+                outboxEventService,
+                issueAttachmentRepository,
+                storageCleanupTaskRepository,
+                null
+        );
     }
 
     @Transactional
@@ -230,6 +253,12 @@ public class ProjectService {
 
         Project project = projectRepository.findByIdAndWorkspaceIdForUpdate(projectId, workspaceId)
                 .orElseThrow(() -> new ProjectNotFoundException("Project not found"));
+
+        if (defectRepository != null && defectRepository.existsByProjectId(projectId)) {
+            throw new DefectConflictException(
+                    "Cannot delete project containing defect history; archive defects instead"
+            );
+        }
 
         List<String> attachmentStorageKeys = issueAttachmentRepository.findStorageKeysByProjectId(projectId);
         if (!attachmentStorageKeys.isEmpty()) {

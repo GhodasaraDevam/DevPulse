@@ -171,3 +171,14 @@ class DomainEventProcessor:
             await repo.apply_sprint_issue_assigned(envelope, payload)  # type: ignore[arg-type]
         elif et == "SPRINT_ISSUE_REMOVED":
             await repo.apply_sprint_issue_removed(envelope, payload)  # type: ignore[arg-type]
+        elif et in (
+            "DEFECT_CREATED",
+            "DEFECT_UPDATED",
+            "DEFECT_STATUS_CHANGED",
+            "DEFECT_ASSIGNEE_CHANGED",
+            "DEFECT_QA_OWNER_CHANGED",
+            "DEFECT_DUPLICATED",
+            "DEFECT_ARCHIVED",
+            "DEFECT_RESTORED",
+        ):
+            await repo.apply_defect_event(envelope, payload)  # type: ignore[arg-type]

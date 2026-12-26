@@ -1,5 +1,7 @@
 package com.devpulse.backend.workspace.service;
 
+import com.devpulse.backend.defect.repository.DefectRepository;
+import com.devpulse.backend.defect.service.DefectConflictException;
 import com.devpulse.backend.issue.attachment.repository.IssueAttachmentRepository;
 import com.devpulse.backend.issue.attachment.repository.IssueAttachmentRepository.WorkspaceAttachmentStorageKey;
 import com.devpulse.backend.issue.attachment.repository.StorageCleanupTaskRepository;
@@ -10,6 +12,7 @@ import com.devpulse.backend.user.entity.User;
 import com.devpulse.backend.user.repository.UserRepository;
 import com.devpulse.backend.workspace.dto.AddWorkspaceMemberRequest;
 import com.devpulse.backend.workspace.dto.CreateWorkspaceRequest;
+import com.devpulse.backend.workspace.dto.UpdateWorkspaceMemberQaRoleRequest;
 import com.devpulse.backend.workspace.dto.UpdateWorkspaceMemberRoleRequest;
 import com.devpulse.backend.workspace.dto.UpdateWorkspaceRequest;
 import com.devpulse.backend.workspace.dto.WorkspaceMemberResponse;
@@ -50,6 +53,32 @@ public class WorkspaceService {
     private final IssueAttachmentRepository issueAttachmentRepository;
     private final StorageCleanupTaskRepository storageCleanupTaskRepository;
     private final ProjectRepository projectRepository;
+    private final DefectRepository defectRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WorkspaceService(
+            WorkspaceRepository workspaceRepository,
+            WorkspaceMemberRepository workspaceMemberRepository,
+            UserRepository userRepository,
+            WorkspaceAuthorizationService authorizationService,
+            OutboxEventService outboxEventService,
+            PlatformTransactionManager transactionManager,
+            IssueAttachmentRepository issueAttachmentRepository,
+            StorageCleanupTaskRepository storageCleanupTaskRepository,
+            ProjectRepository projectRepository,
+            DefectRepository defectRepository
+    ) {
+        this.workspaceRepository = workspaceRepository;
+        this.workspaceMemberRepository = workspaceMemberRepository;
+        this.userRepository = userRepository;
+        this.authorizationService = authorizationService;
+        this.outboxEventService = outboxEventService;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.issueAttachmentRepository = issueAttachmentRepository;
+        this.storageCleanupTaskRepository = storageCleanupTaskRepository;
+        this.projectRepository = projectRepository;
+        this.defectRepository = defectRepository;
+    }
 
     public WorkspaceService(
             WorkspaceRepository workspaceRepository,
@@ -62,15 +91,18 @@ public class WorkspaceService {
             StorageCleanupTaskRepository storageCleanupTaskRepository,
             ProjectRepository projectRepository
     ) {
-        this.workspaceRepository = workspaceRepository;
-        this.workspaceMemberRepository = workspaceMemberRepository;
-        this.userRepository = userRepository;
-        this.authorizationService = authorizationService;
-        this.outboxEventService = outboxEventService;
-        this.transactionTemplate = new TransactionTemplate(transactionManager);
-        this.issueAttachmentRepository = issueAttachmentRepository;
-        this.storageCleanupTaskRepository = storageCleanupTaskRepository;
-        this.projectRepository = projectRepository;
+        this(
+                workspaceRepository,
+                workspaceMemberRepository,
+                userRepository,
+                authorizationService,
+                outboxEventService,
+                transactionManager,
+                issueAttachmentRepository,
+                storageCleanupTaskRepository,
+                projectRepository,
+                null
+        );
     }
 
     public WorkspaceResponse createWorkspace(UUID creatorId, CreateWorkspaceRequest request) {
@@ -194,6 +226,12 @@ public class WorkspaceService {
         // Lock order: Workspace -> Projects (ascending id) to serialize with upload/issue/project paths without deadlock.
         projectRepository.findAllByWorkspaceIdOrderByIdAscForUpdate(workspaceId);
 
+        if (defectRepository != null && defectRepository.existsByWorkspaceId(workspaceId)) {
+            throw new DefectConflictException(
+                    "Cannot delete workspace containing defect history; archive defects instead"
+            );
+        }
+
         List<WorkspaceAttachmentStorageKey> attachmentKeys =
                 issueAttachmentRepository.findStorageKeysByWorkspaceId(workspaceId);
         if (!attachmentKeys.isEmpty()) {
@@ -295,6 +333,27 @@ public class WorkspaceService {
     }
 
     @Transactional
+    public WorkspaceMemberResponse updateMemberQaRole(
+            UUID workspaceId,
+            UUID actorUserId,
+            UUID targetUserId,
+            UpdateWorkspaceMemberQaRoleRequest request
+    ) {
+        authorizationService.requireAdmin(workspaceId, actorUserId);
+
+        WorkspaceMember targetMember = workspaceMemberRepository
+                .findByIdWorkspaceIdAndIdUserId(workspaceId, targetUserId)
+                .orElseThrow(() -> new WorkspaceMemberNotFoundException("Workspace member not found"));
+
+        if (targetMember.getQaRole() != request.qaRole()) {
+            targetMember.setQaRole(request.qaRole());
+            targetMember = workspaceMemberRepository.save(targetMember);
+        }
+
+        return toMemberResponse(targetMember);
+    }
+
+    @Transactional
     public void removeMember(UUID workspaceId, UUID actorUserId, UUID targetUserId) {
         authorizationService.requireAdmin(workspaceId, actorUserId);
 
@@ -379,6 +438,8 @@ public class WorkspaceService {
                 user.getFullName(),
                 user.getEmail(),
                 member.getRole(),
+                member.getQaRole(),
+                authorizationService.effectiveQaRole(member),
                 member.getJoinedAt()
         );
     }

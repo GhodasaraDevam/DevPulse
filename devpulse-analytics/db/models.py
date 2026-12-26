@@ -313,3 +313,57 @@ class StagingSprintIssueProjection(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_event_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_event_sequence: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class DefectProjection(Base):
+    __tablename__ = "defects"
+
+    defect_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    workspace_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    defect_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    severity: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    priority: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    resolution_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reopen_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    assignee_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    qa_owner_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_event_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_event_sequence: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    status_updated_sequence: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+    __table_args__ = (
+        Index("ix_analytics_defects_ws_proj", "workspace_id", "project_id"),
+        Index("ix_analytics_defects_ws_status", "workspace_id", "status"),
+        Index("ix_analytics_defects_ws_severity", "workspace_id", "severity"),
+        Index("ix_analytics_defects_ws_qa_owner", "workspace_id", "qa_owner_id"),
+        Index("ix_analytics_defects_ws_assignee", "workspace_id", "assignee_id"),
+    )
+
+
+class DefectStatusHistory(Base):
+    __tablename__ = "defect_status_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), unique=True, nullable=False)
+    defect_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    workspace_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    from_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    to_status: Mapped[str] = mapped_column(String(64), nullable=False)
+    resolution_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    changed_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    actor_qa_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+    __table_args__ = (
+        Index("ix_analytics_defect_hist_defect_time", "defect_id", "occurred_at"),
+        Index("ix_analytics_defect_hist_ws_time", "workspace_id", "occurred_at"),
+    )

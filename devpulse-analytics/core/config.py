@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     rabbitmq_exchange: str = "devpulse.domain.events"
     rabbitmq_queue: str = "devpulse.analytics.queue"
     rabbitmq_routing_keys: str = (
-        "devpulse.workspace.*,devpulse.project.*,devpulse.issue.*,devpulse.sprint.*"
+        "devpulse.workspace.*,devpulse.project.*,devpulse.issue.*,devpulse.sprint.*,devpulse.defect.*"
     )
     rabbitmq_dlx: str = "devpulse.analytics.dlx"
     rabbitmq_dlq: str = "devpulse.analytics.dlq"

@@ -1,5 +1,7 @@
 package com.devpulse.backend.notification.service;
 
+import com.devpulse.backend.defect.entity.Defect;
+import com.devpulse.backend.defect.repository.DefectRepository;
 import com.devpulse.backend.issue.entity.Issue;
 import com.devpulse.backend.issue.repository.IssueRepository;
 import com.devpulse.backend.notification.dto.NotificationPageResponse;
@@ -11,6 +13,7 @@ import com.devpulse.backend.notification.repository.NotificationRepository;
 import com.devpulse.backend.outbox.dto.DomainEventEnvelope;
 import com.devpulse.backend.outbox.dto.DomainEventTypes;
 import com.devpulse.backend.user.entity.User;
+import com.devpulse.backend.workspace.entity.QaRole;
 import com.devpulse.backend.workspace.entity.Workspace;
 import com.devpulse.backend.workspace.entity.WorkspaceMember;
 import com.devpulse.backend.workspace.entity.WorkspaceRole;
@@ -55,8 +58,28 @@ public class NotificationService {
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final IssueRepository issueRepository;
+    private final DefectRepository defectRepository;
     private final SimpMessagingTemplate messagingTemplate;
     private final TransactionTemplate transactionTemplate;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public NotificationService(
+            NotificationRepository notificationRepository,
+            WorkspaceRepository workspaceRepository,
+            WorkspaceMemberRepository workspaceMemberRepository,
+            IssueRepository issueRepository,
+            DefectRepository defectRepository,
+            SimpMessagingTemplate messagingTemplate,
+            PlatformTransactionManager transactionManager
+    ) {
+        this.notificationRepository = notificationRepository;
+        this.workspaceRepository = workspaceRepository;
+        this.workspaceMemberRepository = workspaceMemberRepository;
+        this.issueRepository = issueRepository;
+        this.defectRepository = defectRepository;
+        this.messagingTemplate = messagingTemplate;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+    }
 
     public NotificationService(
             NotificationRepository notificationRepository,
@@ -66,12 +89,15 @@ public class NotificationService {
             SimpMessagingTemplate messagingTemplate,
             PlatformTransactionManager transactionManager
     ) {
-        this.notificationRepository = notificationRepository;
-        this.workspaceRepository = workspaceRepository;
-        this.workspaceMemberRepository = workspaceMemberRepository;
-        this.issueRepository = issueRepository;
-        this.messagingTemplate = messagingTemplate;
-        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this(
+                notificationRepository,
+                workspaceRepository,
+                workspaceMemberRepository,
+                issueRepository,
+                null,
+                messagingTemplate,
+                transactionManager
+        );
     }
 
     public void processDomainEvent(DomainEventEnvelope envelope) {
@@ -198,6 +224,10 @@ public class NotificationService {
             case DomainEventTypes.ISSUE_COMMENT_CREATED -> resolveIssueCommentCreated(envelope, payload);
             case DomainEventTypes.SPRINT_STARTED -> resolveSprintEvent(envelope, payload, NotificationType.SPRINT_STARTED, true);
             case DomainEventTypes.SPRINT_COMPLETED -> resolveSprintEvent(envelope, payload, NotificationType.SPRINT_COMPLETED, false);
+            case DomainEventTypes.DEFECT_ASSIGNEE_CHANGED -> resolveDefectAssigneeChanged(envelope, payload);
+            case DomainEventTypes.DEFECT_QA_OWNER_CHANGED -> resolveDefectQaOwnerChanged(envelope, payload);
+            case DomainEventTypes.DEFECT_STATUS_CHANGED -> resolveDefectStatusChanged(envelope, payload);
+            case DomainEventTypes.DEFECT_COMMENT_CREATED -> resolveDefectCommentCreated(envelope, payload);
             default -> List.of();
         };
     }
@@ -358,6 +388,244 @@ public class NotificationService {
             ));
         }
         return drafts;
+    }
+
+    private List<NotificationDraft> resolveDefectAssigneeChanged(
+            DomainEventEnvelope envelope,
+            Map<String, Object> payload
+    ) {
+        UUID workspaceId = parseUuid(payload.get("workspaceId"));
+        UUID toAssigneeId = parseUuid(payload.get("toAssigneeId"));
+        UUID changedByUserId = parseUuid(payload.get("changedByUserId"));
+        if (workspaceId == null || toAssigneeId == null || toAssigneeId.equals(changedByUserId)) {
+            return List.of();
+        }
+        WorkspaceMember member = findActiveWorkspaceMember(workspaceId, toAssigneeId);
+        if (member == null) {
+            return List.of();
+        }
+        String defectKey = stringOrDefault(payload.get("defectKey"), "a defect");
+        Workspace workspace = workspaceRepository.findById(workspaceId).orElse(null);
+        return List.of(new NotificationDraft(
+                member.getUser(),
+                workspace,
+                NotificationType.DEFECT_ASSIGNED,
+                "Defect assigned to you",
+                "You were assigned to defect " + defectKey,
+                "DEFECT",
+                envelope.aggregateId()
+        ));
+    }
+
+    private List<NotificationDraft> resolveDefectQaOwnerChanged(
+            DomainEventEnvelope envelope,
+            Map<String, Object> payload
+    ) {
+        UUID workspaceId = parseUuid(payload.get("workspaceId"));
+        UUID toQaOwnerId = parseUuid(payload.get("toQaOwnerId"));
+        UUID changedByUserId = parseUuid(payload.get("changedByUserId"));
+        if (workspaceId == null || toQaOwnerId == null || toQaOwnerId.equals(changedByUserId)) {
+            return List.of();
+        }
+        WorkspaceMember member = findActiveWorkspaceMember(workspaceId, toQaOwnerId);
+        if (member == null) {
+            return List.of();
+        }
+        String defectKey = stringOrDefault(payload.get("defectKey"), "a defect");
+        Workspace workspace = workspaceRepository.findById(workspaceId).orElse(null);
+        return List.of(new NotificationDraft(
+                member.getUser(),
+                workspace,
+                NotificationType.DEFECT_QA_ASSIGNED,
+                "QA ownership assigned",
+                "You are now the QA owner for defect " + defectKey,
+                "DEFECT",
+                envelope.aggregateId()
+        ));
+    }
+
+    private List<NotificationDraft> resolveDefectStatusChanged(
+            DomainEventEnvelope envelope,
+            Map<String, Object> payload
+    ) {
+        UUID workspaceId = parseUuid(payload.get("workspaceId"));
+        UUID defectId = parseUuid(payload.get("defectId"));
+        UUID actorId = parseUuid(payload.get("changedByUserId"));
+        String toStatus = stringOrDefault(payload.get("toStatus"), null);
+        if (workspaceId == null || defectId == null || toStatus == null || defectRepository == null) {
+            return List.of();
+        }
+
+        Defect defect = defectRepository.findByIdAndWorkspaceId(defectId, workspaceId).orElse(null);
+        if (defect == null) {
+            return List.of();
+        }
+
+        String defectKey = stringOrDefault(payload.get("defectKey"), defect.getDefectKey());
+        Map<UUID, User> recipients = new LinkedHashMap<>();
+        NotificationType type;
+        String title;
+        String message;
+
+        switch (toStatus) {
+            case "PENDING_QA_REVIEW" -> {
+                type = NotificationType.DEFECT_REVIEW_REQUESTED;
+                title = "QA review requested";
+                message = "Defect " + defectKey + " is awaiting QA review";
+                addQaOwnerOrLeadFallback(workspaceId, defect, actorId, recipients);
+            }
+            case "RESOLVED" -> {
+                type = NotificationType.DEFECT_RESOLVED;
+                title = "Defect ready for QA verification";
+                message = "Defect " + defectKey + " was marked RESOLVED and needs independent QA verification";
+                addQaOwnerOrLeadFallback(workspaceId, defect, actorId, recipients);
+            }
+            case "REOPENED" -> {
+                type = NotificationType.DEFECT_REOPENED;
+                title = "Defect reopened";
+                message = "Defect " + defectKey + " was reopened by QA";
+                if (defect.getAssignee() != null && !defect.getAssignee().getId().equals(actorId)) {
+                    WorkspaceMember assigneeMember = findActiveWorkspaceMember(workspaceId, defect.getAssignee().getId());
+                    if (assigneeMember != null) {
+                        recipients.putIfAbsent(assigneeMember.getUser().getId(), assigneeMember.getUser());
+                    }
+                }
+                if (recipients.isEmpty()) {
+                    addQaOwnerOrLeadFallback(workspaceId, defect, actorId, recipients);
+                }
+            }
+            case "VERIFIED" -> {
+                type = NotificationType.DEFECT_VERIFIED;
+                title = "Defect verified by QA";
+                message = "Defect " + defectKey + " passed QA verification";
+                addStakeholders(workspaceId, defect, actorId, false, recipients);
+            }
+            case "CLOSED" -> {
+                type = NotificationType.DEFECT_CLOSED;
+                title = "Defect closed";
+                message = "Defect " + defectKey + " has been closed";
+                addStakeholders(workspaceId, defect, actorId, false, recipients);
+            }
+            default -> {
+                return List.of();
+            }
+        }
+
+        if (recipients.isEmpty()) {
+            return List.of();
+        }
+        Workspace workspace = workspaceRepository.findById(workspaceId).orElse(null);
+        List<NotificationDraft> drafts = new ArrayList<>();
+        for (User recipient : recipients.values()) {
+            drafts.add(new NotificationDraft(
+                    recipient, workspace, type, title, message, "DEFECT", defectId
+            ));
+        }
+        return drafts;
+    }
+
+    private List<NotificationDraft> resolveDefectCommentCreated(
+            DomainEventEnvelope envelope,
+            Map<String, Object> payload
+    ) {
+        UUID workspaceId = parseUuid(payload.get("workspaceId"));
+        UUID defectId = parseUuid(payload.get("defectId"));
+        UUID authorId = parseUuid(payload.get("authorId"));
+        boolean internal = Boolean.TRUE.equals(payload.get("internal"));
+        if (workspaceId == null || defectId == null || defectRepository == null) {
+            return List.of();
+        }
+
+        Defect defect = defectRepository.findByIdAndWorkspaceId(defectId, workspaceId).orElse(null);
+        if (defect == null) {
+            return List.of();
+        }
+
+        Map<UUID, User> recipients = new LinkedHashMap<>();
+        if (internal) {
+            // Internal QA comments route exclusively to QA owner or active QA_LEADs.
+            addQaOwnerOrLeadFallback(workspaceId, defect, authorId, recipients);
+        } else {
+            addStakeholders(workspaceId, defect, authorId, true, recipients);
+        }
+        if (recipients.isEmpty()) {
+            return List.of();
+        }
+
+        Workspace workspace = workspaceRepository.findById(workspaceId).orElse(null);
+        List<NotificationDraft> drafts = new ArrayList<>();
+        for (User recipient : recipients.values()) {
+            drafts.add(new NotificationDraft(
+                    recipient,
+                    workspace,
+                    NotificationType.DEFECT_COMMENTED,
+                    internal ? "New internal QA comment on " + defect.getDefectKey() : "New comment on " + defect.getDefectKey(),
+                    "A new comment was posted on defect " + defect.getDefectKey(),
+                    "DEFECT",
+                    defectId
+            ));
+        }
+        return drafts;
+    }
+
+    /**
+     * Routes to the assigned active QA owner first; falls back to all active QA_LEAD members
+     * in the workspace if no eligible QA owner is assigned. Deduplicates by user ID.
+     */
+    private void addQaOwnerOrLeadFallback(
+            UUID workspaceId,
+            Defect defect,
+            UUID excludeUserId,
+            Map<UUID, User> recipients
+    ) {
+        UUID qaOwnerId = defect.getQaOwner() != null ? defect.getQaOwner().getId() : null;
+        if (qaOwnerId != null) {
+            WorkspaceMember ownerMember = findActiveWorkspaceMember(workspaceId, qaOwnerId);
+            if (ownerMember != null) {
+                if (!qaOwnerId.equals(excludeUserId)) {
+                    recipients.putIfAbsent(ownerMember.getUser().getId(), ownerMember.getUser());
+                }
+                return;
+            }
+        }
+
+        List<WorkspaceMember> leads = workspaceMemberRepository.findByIdWorkspaceIdAndQaRoleIn(
+                workspaceId, List.of(QaRole.QA_LEAD)
+        );
+        for (WorkspaceMember lead : leads) {
+            User user = lead.getUser();
+            if (user != null && user.isActive() && !user.getId().equals(excludeUserId)) {
+                recipients.putIfAbsent(user.getId(), user);
+            }
+        }
+    }
+
+    private void addStakeholders(
+            UUID workspaceId,
+            Defect defect,
+            UUID excludeUserId,
+            boolean includeQaOwner,
+            Map<UUID, User> recipients
+    ) {
+        List<UUID> candidateIds = new ArrayList<>();
+        if (defect.getReporter() != null) {
+            candidateIds.add(defect.getReporter().getId());
+        }
+        if (defect.getAssignee() != null) {
+            candidateIds.add(defect.getAssignee().getId());
+        }
+        if (includeQaOwner && defect.getQaOwner() != null) {
+            candidateIds.add(defect.getQaOwner().getId());
+        }
+        for (UUID candidateId : candidateIds) {
+            if (candidateId == null || candidateId.equals(excludeUserId)) {
+                continue;
+            }
+            WorkspaceMember member = findActiveWorkspaceMember(workspaceId, candidateId);
+            if (member != null) {
+                recipients.putIfAbsent(member.getUser().getId(), member.getUser());
+            }
+        }
     }
 
     private WorkspaceMember findActiveWorkspaceMember(UUID workspaceId, UUID userId) {

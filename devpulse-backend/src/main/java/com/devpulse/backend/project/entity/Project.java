@@ -60,6 +60,9 @@ public class Project {
     @Column(name = "next_issue_number", nullable = false)
     private long nextIssueNumber = 1L;
 
+    @Column(name = "next_defect_number", nullable = false)
+    private long nextDefectNumber = 1L;
+
     protected Project() {
     }
 
@@ -154,6 +157,14 @@ public class Project {
 
     public void setNextIssueNumber(long nextIssueNumber) {
         this.nextIssueNumber = nextIssueNumber;
+    }
+
+    public long getNextDefectNumber() {
+        return nextDefectNumber;
+    }
+
+    public void setNextDefectNumber(long nextDefectNumber) {
+        this.nextDefectNumber = nextDefectNumber;
     }
 
     @Override

@@ -1,6 +1,7 @@
 package com.devpulse.backend.workspace.controller;
 
 import com.devpulse.backend.workspace.dto.AddWorkspaceMemberRequest;
+import com.devpulse.backend.workspace.dto.UpdateWorkspaceMemberQaRoleRequest;
 import com.devpulse.backend.workspace.dto.UpdateWorkspaceMemberRoleRequest;
 import com.devpulse.backend.workspace.dto.WorkspaceMemberResponse;
 import com.devpulse.backend.workspace.service.WorkspaceService;
@@ -62,6 +63,17 @@ public class WorkspaceMemberController {
     ) {
         UUID actorUserId = UUID.fromString(jwt.getSubject());
         return ResponseEntity.ok(workspaceService.updateMemberRole(workspaceId, actorUserId, userId, request));
+    }
+
+    @PatchMapping("/{userId}/qa-role")
+    public ResponseEntity<WorkspaceMemberResponse> updateMemberQaRole(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable UUID workspaceId,
+            @PathVariable UUID userId,
+            @Valid @RequestBody UpdateWorkspaceMemberQaRoleRequest request
+    ) {
+        UUID actorUserId = UUID.fromString(jwt.getSubject());
+        return ResponseEntity.ok(workspaceService.updateMemberQaRole(workspaceId, actorUserId, userId, request));
     }
 
     @DeleteMapping("/{userId}")

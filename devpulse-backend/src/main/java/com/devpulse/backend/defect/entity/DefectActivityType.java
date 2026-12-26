@@ -1,0 +1,34 @@
+package com.devpulse.backend.defect.entity;
+
+/**
+ * Enumerates all immutable append-only defect audit activity types.
+ */
+public enum DefectActivityType {
+    DEFECT_CREATED,
+    DEFECT_UPDATED,
+    STATUS_CHANGED,
+    SEVERITY_CHANGED,
+    PRIORITY_CHANGED,
+    ASSIGNEE_CHANGED,
+    QA_OWNER_CHANGED,
+    DUE_DATE_CHANGED,
+    REVIEW_REQUESTED,
+    REVIEW_CONFIRMED,
+    REVIEW_REJECTED,
+    DEFECT_RESOLVED,
+    DEFECT_VERIFIED,
+    DEFECT_CLOSED,
+    DEFECT_REOPENED,
+    DEFECT_LINKED,
+    DEFECT_UNLINKED,
+    LINKED_ISSUE_CHANGED,
+    LABEL_ADDED,
+    LABEL_REMOVED,
+    COMMENT_ADDED,
+    COMMENT_UPDATED,
+    COMMENT_DELETED,
+    ATTACHMENT_ADDED,
+    ATTACHMENT_DELETED,
+    DEFECT_ARCHIVED,
+    DEFECT_RESTORED
+}

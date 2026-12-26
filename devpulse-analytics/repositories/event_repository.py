@@ -7,6 +7,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import (
+    DefectProjection,
+    DefectStatusHistory,
     IssueAssigneeHistory,
     IssueProjection,
     IssueStatusHistory,
@@ -19,6 +21,7 @@ from db.models import (
     utcnow,
 )
 from events.schemas import (
+    DefectEventPayload,
     DomainEventEnvelope,
     IssueAssigneeChangedPayload,
     IssueCreatedPayload,
@@ -821,3 +824,103 @@ class EventProjectionRepository:
             )
             self._session.add(sprint)
         return sprint
+
+    async def apply_defect_event(
+        self, envelope: DomainEventEnvelope, payload: DefectEventPayload
+    ) -> None:
+        defect = await self._session.get(DefectProjection, payload.defectId)
+        if defect is None:
+            defect = DefectProjection(
+                defect_id=payload.defectId,
+                workspace_id=payload.workspaceId,
+                project_id=payload.projectId,
+                defect_key=payload.defectKey,
+                reopen_count=payload.reopenCount or 0,
+                is_archived=bool(payload.archived) if payload.archived is not None else False,
+                last_event_at=envelope.occurredAt,
+            )
+            self._session.add(defect)
+
+        if envelope.eventType == "DEFECT_STATUS_CHANGED" and payload.toStatus:
+            self._session.add(
+                DefectStatusHistory(
+                    event_id=envelope.eventId,
+                    defect_id=payload.defectId,
+                    workspace_id=payload.workspaceId,
+                    project_id=payload.projectId,
+                    from_status=payload.fromStatus,
+                    to_status=payload.toStatus,
+                    resolution_type=payload.resolutionType,
+                    changed_by_user_id=payload.changedByUserId,
+                    actor_qa_role=payload.actorQaRole,
+                    occurred_at=envelope.occurredAt,
+                )
+            )
+
+        should_apply = _should_apply_event(
+            envelope.aggregateSequence,
+            envelope.occurredAt,
+            defect.last_event_sequence,
+            defect.last_event_at if defect.status is not None else None,
+            is_creation=envelope.eventType == "DEFECT_CREATED",
+            context=f"defect:{payload.defectId}:{envelope.eventType}",
+        )
+        if not should_apply:
+            return
+
+        if payload.defectKey is not None:
+            defect.defect_key = payload.defectKey
+        if payload.severity is not None:
+            defect.severity = payload.severity
+        if payload.priority is not None:
+            defect.priority = payload.priority
+        if payload.reopenCount is not None:
+            defect.reopen_count = payload.reopenCount
+        if payload.archived is not None:
+            defect.is_archived = payload.archived
+
+        if envelope.eventType == "DEFECT_CREATED":
+            defect.created_at = envelope.occurredAt
+            defect.status = payload.status or "NEW"
+            defect.status_updated_at = envelope.occurredAt
+            defect.status_updated_sequence = envelope.aggregateSequence
+            defect.assignee_id = payload.assigneeId
+            defect.qa_owner_id = payload.qaOwnerId
+        elif envelope.eventType == "DEFECT_STATUS_CHANGED":
+            if _should_apply_event(
+                envelope.aggregateSequence,
+                envelope.occurredAt,
+                defect.status_updated_sequence,
+                defect.status_updated_at,
+                context=f"defect-status:{payload.defectId}",
+            ):
+                new_status = payload.toStatus or payload.status
+                if new_status:
+                    defect.status = new_status
+                    defect.status_updated_at = envelope.occurredAt
+                    defect.status_updated_sequence = envelope.aggregateSequence
+                    if new_status == "RESOLVED":
+                        defect.resolved_at = envelope.occurredAt
+                    elif new_status == "VERIFIED":
+                        defect.verified_at = envelope.occurredAt
+                    elif new_status == "CLOSED":
+                        defect.closed_at = envelope.occurredAt
+                if payload.resolutionType is not None:
+                    defect.resolution_type = payload.resolutionType
+                if payload.assigneeId is not None:
+                    defect.assignee_id = payload.assigneeId
+                if payload.qaOwnerId is not None:
+                    defect.qa_owner_id = payload.qaOwnerId
+        elif envelope.eventType == "DEFECT_ASSIGNEE_CHANGED":
+            raw_to = payload.toAssigneeId
+            defect.assignee_id = UUID(raw_to) if raw_to else payload.assigneeId
+        elif envelope.eventType == "DEFECT_QA_OWNER_CHANGED":
+            raw_to = payload.toQaOwnerId
+            defect.qa_owner_id = UUID(raw_to) if raw_to else payload.qaOwnerId
+        elif envelope.eventType == "DEFECT_ARCHIVED":
+            defect.is_archived = True
+        elif envelope.eventType == "DEFECT_RESTORED":
+            defect.is_archived = False
+
+        defect.last_event_at = envelope.occurredAt
+        defect.last_event_sequence = _max_seq(defect.last_event_sequence, envelope.aggregateSequence)

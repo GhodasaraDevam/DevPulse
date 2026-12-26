@@ -1,6 +1,7 @@
 package com.devpulse.backend.project.controller;
 
 import com.devpulse.backend.auth.dto.ApiErrorResponse;
+import com.devpulse.backend.defect.service.DefectConflictException;
 import com.devpulse.backend.project.service.DuplicateProjectKeyException;
 import com.devpulse.backend.project.service.ProjectNotFoundException;
 import com.devpulse.backend.workspace.service.InsufficientWorkspaceRoleException;
@@ -60,8 +61,11 @@ public class ProjectExceptionHandler {
                 .body(new ApiErrorResponse("forbidden", ex.getMessage()));
     }
 
-    @ExceptionHandler(DuplicateProjectKeyException.class)
-    public ResponseEntity<ApiErrorResponse> handleConflict(DuplicateProjectKeyException ex) {
+    @ExceptionHandler({
+            DuplicateProjectKeyException.class,
+            DefectConflictException.class
+    })
+    public ResponseEntity<ApiErrorResponse> handleConflict(RuntimeException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(new ApiErrorResponse("conflict", ex.getMessage()));
     }

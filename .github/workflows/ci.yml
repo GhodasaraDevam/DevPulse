@@ -94,6 +94,12 @@ jobs:
           SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/devpulse_ci
           SPRING_DATASOURCE_USERNAME: devpulse_ci
           SPRING_DATASOURCE_PASSWORD: devpulse_ci_password
+          TEST_POSTGRES_URL: jdbc:postgresql://localhost:5432/devpulse_isolated_test
+          TEST_POSTGRES_USER: test_user
+          TEST_POSTGRES_PASSWORD: test_pass
+          TEST_MINIO_ENDPOINT: http://localhost:19000
+          TEST_MINIO_ACCESS_KEY: isolated-access
+          TEST_MINIO_SECRET_KEY: isolated-secret
           DB_POOL_SIZE: "5"
           DB_MIN_IDLE: "1"
           SPRING_RABBITMQ_HOST: localhost
