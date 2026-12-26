@@ -16,6 +16,9 @@ public final class DomainEventTypes {
     public static final String AGGREGATE_ISSUE_COMMENT = "issue_comment";
     public static final String AGGREGATE_ISSUE_ATTACHMENT = "issue_attachment";
     public static final String AGGREGATE_GITHUB_REPOSITORY = "github_repository";
+    public static final String AGGREGATE_DEFECT = "defect";
+    public static final String AGGREGATE_DEFECT_COMMENT = "defect_comment";
+    public static final String AGGREGATE_DEFECT_ATTACHMENT = "defect_attachment";
 
     // Workspace events
     public static final String WORKSPACE_CREATED = "WORKSPACE_CREATED";
@@ -64,4 +67,17 @@ public final class DomainEventTypes {
     public static final String GITHUB_APP_INSTALLATION_DELETED = "GITHUB_APP_INSTALLATION_DELETED";
     public static final String GITHUB_APP_REPOSITORY_ACCESS_REVOKED = "GITHUB_APP_REPOSITORY_ACCESS_REVOKED";
     public static final String GITHUB_APP_REPOSITORY_RESTORED = "GITHUB_APP_REPOSITORY_RESTORED";
+
+    // QA Defect events
+    public static final String DEFECT_CREATED = "DEFECT_CREATED";
+    public static final String DEFECT_UPDATED = "DEFECT_UPDATED";
+    public static final String DEFECT_STATUS_CHANGED = "DEFECT_STATUS_CHANGED";
+    public static final String DEFECT_ASSIGNEE_CHANGED = "DEFECT_ASSIGNEE_CHANGED";
+    public static final String DEFECT_QA_OWNER_CHANGED = "DEFECT_QA_OWNER_CHANGED";
+    public static final String DEFECT_DUPLICATED = "DEFECT_DUPLICATED";
+    public static final String DEFECT_ARCHIVED = "DEFECT_ARCHIVED";
+    public static final String DEFECT_RESTORED = "DEFECT_RESTORED";
+    public static final String DEFECT_COMMENT_CREATED = "DEFECT_COMMENT_CREATED";
+    public static final String DEFECT_ATTACHMENT_ADDED = "DEFECT_ATTACHMENT_ADDED";
+    public static final String DEFECT_ATTACHMENT_DELETED = "DEFECT_ATTACHMENT_DELETED";
 }

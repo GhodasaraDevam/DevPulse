@@ -7,6 +7,9 @@ import { GuestRoute } from '@/features/auth/components/guest-route'
 import { ProtectedRoute } from '@/features/auth/components/protected-route'
 import { LoginPage } from '@/features/auth/login-page'
 import { RegisterPage } from '@/features/auth/register-page'
+import { LazyDefectDetailPage } from '@/features/defects/lazy-defect-detail-page'
+import { LazyDefectsPage } from '@/features/defects/lazy-defects-page'
+import { LazyQaDashboardPage } from '@/features/defects/lazy-qa-dashboard-page'
 import { GitHubAppCallbackPage } from '@/features/github/github-app-callback-page'
 import { IssuesPage } from '@/features/issues/issues-page'
 import { NotificationsPage } from '@/features/notifications/notifications-page'
@@ -63,6 +66,18 @@ export const router = createBrowserRouter([
           {
             path: '/workspaces/:workspaceId/issues',
             element: <IssuesPage />,
+          },
+          {
+            path: '/workspaces/:workspaceId/defects',
+            element: <LazyDefectsPage />,
+          },
+          {
+            path: '/workspaces/:workspaceId/defects/:defectId',
+            element: <LazyDefectDetailPage />,
+          },
+          {
+            path: '/workspaces/:workspaceId/qa-dashboard',
+            element: <LazyQaDashboardPage />,
           },
           {
             path: '/workspaces/:workspaceId/sprints',

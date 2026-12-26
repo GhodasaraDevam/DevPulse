@@ -5,6 +5,7 @@ import { workspaceKeys } from '@/features/workspace/lib/workspace-query-keys'
 import type {
   AddWorkspaceMemberRequest,
   CreateWorkspaceRequest,
+  UpdateWorkspaceMemberQaRoleRequest,
   UpdateWorkspaceMemberRoleRequest,
   UpdateWorkspaceRequest,
   WorkspaceMemberResponse,
@@ -113,6 +114,23 @@ export function useUpdateWorkspaceMemberRoleMutation(workspaceId: string) {
         queryClient.invalidateQueries({ queryKey: workspaceKeys.detail(workspaceId) }),
         queryClient.invalidateQueries({ queryKey: workspaceKeys.all }),
       ])
+    },
+  })
+}
+
+export function useUpdateWorkspaceMemberQaRoleMutation(workspaceId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({
+      userId,
+      payload,
+    }: {
+      userId: string
+      payload: UpdateWorkspaceMemberQaRoleRequest
+    }) => workspaceApi.updateMemberQaRole(workspaceId, userId, payload),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: workspaceKeys.members(workspaceId) })
     },
   })
 }

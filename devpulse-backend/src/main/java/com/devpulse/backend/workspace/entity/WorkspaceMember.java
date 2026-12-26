@@ -39,6 +39,10 @@ public class WorkspaceMember {
     @Column(name = "role", nullable = false, length = 20)
     private WorkspaceRole role = WorkspaceRole.MEMBER;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "qa_role", nullable = false, length = 25)
+    private QaRole qaRole = QaRole.NONE;
+
     @Column(name = "joined_at", nullable = false, updatable = false)
     private Instant joinedAt;
 
@@ -88,6 +92,17 @@ public class WorkspaceMember {
 
     public void setRole(WorkspaceRole role) {
         this.role = role;
+    }
+
+    public QaRole getQaRole() {
+        return qaRole;
+    }
+
+    public void setQaRole(QaRole qaRole) {
+        if (qaRole == null) {
+            throw new IllegalArgumentException("QA role must not be null");
+        }
+        this.qaRole = qaRole;
     }
 
     public Instant getJoinedAt() {

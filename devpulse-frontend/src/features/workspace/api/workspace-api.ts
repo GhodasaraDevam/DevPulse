@@ -2,6 +2,7 @@ import { apiClient } from '@/api/client'
 import type {
   AddWorkspaceMemberRequest,
   CreateWorkspaceRequest,
+  UpdateWorkspaceMemberQaRoleRequest,
   UpdateWorkspaceMemberRoleRequest,
   UpdateWorkspaceRequest,
   WorkspaceMemberResponse,
@@ -61,6 +62,18 @@ export const workspaceApi = {
   ): Promise<WorkspaceMemberResponse> {
     const response = await apiClient.patch<WorkspaceMemberResponse>(
       `/api/v1/workspaces/${workspaceId}/members/${userId}/role`,
+      payload,
+    )
+    return response.data
+  },
+
+  async updateMemberQaRole(
+    workspaceId: string,
+    userId: string,
+    payload: UpdateWorkspaceMemberQaRoleRequest,
+  ): Promise<WorkspaceMemberResponse> {
+    const response = await apiClient.patch<WorkspaceMemberResponse>(
+      `/api/v1/workspaces/${workspaceId}/members/${userId}/qa-role`,
       payload,
     )
     return response.data

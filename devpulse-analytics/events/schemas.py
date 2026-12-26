@@ -190,6 +190,31 @@ class SprintIssuePayload(BaseModel):
     removedByUserId: UUID | None = None
 
 
+class DefectEventPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    defectId: UUID
+    workspaceId: UUID
+    projectId: UUID
+    defectKey: str | None = None
+    status: str | None = None
+    severity: str | None = None
+    priority: str | None = None
+    resolutionType: str | None = None
+    assigneeId: UUID | None = None
+    qaOwnerId: UUID | None = None
+    fromStatus: str | None = None
+    toStatus: str | None = None
+    fromAssigneeId: str | None = None
+    toAssigneeId: str | None = None
+    fromQaOwnerId: str | None = None
+    toQaOwnerId: str | None = None
+    archived: bool | None = None
+    reopenCount: int | None = None
+    changedByUserId: UUID | None = None
+    actorQaRole: str | None = None
+
+
 EVENT_PAYLOAD_MODELS: dict[str, type[BaseModel]] = {
     "WORKSPACE_CREATED": WorkspaceLifecyclePayload,
     "WORKSPACE_UPDATED": WorkspaceLifecyclePayload,
@@ -211,6 +236,14 @@ EVENT_PAYLOAD_MODELS: dict[str, type[BaseModel]] = {
     "SPRINT_DELETED": SprintLifecyclePayload,
     "SPRINT_ISSUE_ASSIGNED": SprintIssuePayload,
     "SPRINT_ISSUE_REMOVED": SprintIssuePayload,
+    "DEFECT_CREATED": DefectEventPayload,
+    "DEFECT_UPDATED": DefectEventPayload,
+    "DEFECT_STATUS_CHANGED": DefectEventPayload,
+    "DEFECT_ASSIGNEE_CHANGED": DefectEventPayload,
+    "DEFECT_QA_OWNER_CHANGED": DefectEventPayload,
+    "DEFECT_DUPLICATED": DefectEventPayload,
+    "DEFECT_ARCHIVED": DefectEventPayload,
+    "DEFECT_RESTORED": DefectEventPayload,
 }
 
 SUPPORTED_EVENT_TYPES: frozenset[str] = frozenset(EVENT_PAYLOAD_MODELS.keys())

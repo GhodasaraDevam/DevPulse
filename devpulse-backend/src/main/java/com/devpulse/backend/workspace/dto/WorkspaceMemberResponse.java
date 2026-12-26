@@ -1,5 +1,6 @@
 package com.devpulse.backend.workspace.dto;
 
+import com.devpulse.backend.workspace.entity.QaRole;
 import com.devpulse.backend.workspace.entity.WorkspaceRole;
 import java.time.Instant;
 import java.util.UUID;
@@ -12,6 +13,8 @@ public record WorkspaceMemberResponse(
         String fullName,
         String email,
         WorkspaceRole role,
+        QaRole qaRole,
+        String effectiveQaRole,
         Instant joinedAt
 ) {
 }

@@ -1,5 +1,9 @@
 export type WorkspaceRole = 'ADMIN' | 'MAINTAINER' | 'MEMBER'
 
+export type QaRole = 'NONE' | 'QA' | 'QA_LEAD' | 'DEVELOPER' | 'PROJECT_MANAGER'
+
+export type EffectiveQaRole = QaRole | 'ADMIN'
+
 export interface WorkspaceResponse {
   id: string
   name: string
@@ -25,7 +29,13 @@ export interface WorkspaceMemberResponse {
   fullName: string
   email: string
   role: WorkspaceRole
+  qaRole: QaRole
+  effectiveQaRole: EffectiveQaRole
   joinedAt: string
+}
+
+export interface UpdateWorkspaceMemberQaRoleRequest {
+  qaRole: QaRole
 }
 
 export interface AddWorkspaceMemberRequest {

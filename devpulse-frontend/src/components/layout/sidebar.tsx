@@ -2,6 +2,7 @@ import {
   Activity,
   BarChart3,
   Bell,
+  Bug,
   Building2,
   Check,
   ChevronsUpDown,
@@ -10,6 +11,7 @@ import {
   Layers,
   LayoutDashboard,
   Settings,
+  ShieldCheck,
   X,
 } from 'lucide-react'
 import { useRef, type RefObject } from 'react'
@@ -69,6 +71,16 @@ export function Sidebar({ mobileOpen, onCloseMobile, returnFocusRef }: SidebarPr
           label: 'Issues',
           to: `/workspaces/${workspaceId}/issues`,
           icon: CircleDot,
+        },
+        {
+          label: 'QA Defects',
+          to: `/workspaces/${workspaceId}/defects`,
+          icon: Bug,
+        },
+        {
+          label: 'QA Dashboard',
+          to: `/workspaces/${workspaceId}/qa-dashboard`,
+          icon: ShieldCheck,
         },
         {
           label: 'Sprints',

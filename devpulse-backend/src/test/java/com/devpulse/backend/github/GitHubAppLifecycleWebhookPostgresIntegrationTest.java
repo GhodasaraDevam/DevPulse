@@ -65,9 +65,9 @@ import org.springframework.web.context.WebApplicationContext;
 import software.amazon.awssdk.services.s3.S3Client;
 
 @SpringBootTest(properties = {
-        "spring.datasource.url=jdbc:postgresql://localhost:5434/devpulse_isolated_test",
-        "spring.datasource.username=test_user",
-        "spring.datasource.password=test_pass",
+        "spring.datasource.url=${TEST_POSTGRES_URL:jdbc:postgresql://localhost:5434/devpulse_isolated_test}",
+        "spring.datasource.username=${TEST_POSTGRES_USER:test_user}",
+        "spring.datasource.password=${TEST_POSTGRES_PASSWORD:test_pass}",
         "spring.flyway.enabled=true",
         "spring.jpa.hibernate.ddl-auto=validate",
         "app.auth.jwt.secret=isolated-test-jwt-secret-key-min-32-bytes-long",
@@ -76,9 +76,9 @@ import software.amazon.awssdk.services.s3.S3Client;
         "app.github.app.app-id=123456",
         "app.github.app.app-slug=devpulse-test-app",
         "app.github.app.private-key-pem=SYNTHETIC-TEST-PEM",
-        "app.storage.endpoint=http://localhost:19000",
-        "app.storage.access-key=isolated-access",
-        "app.storage.secret-key=isolated-secret",
+        "app.storage.endpoint=${TEST_MINIO_ENDPOINT:http://localhost:19000}",
+        "app.storage.access-key=${TEST_MINIO_ACCESS_KEY:isolated-access}",
+        "app.storage.secret-key=${TEST_MINIO_SECRET_KEY:isolated-secret}",
         "app.outbox.enabled=false",
         "app.github.worker-enabled=false",
         "app.storage.cleanup.enabled=false",
