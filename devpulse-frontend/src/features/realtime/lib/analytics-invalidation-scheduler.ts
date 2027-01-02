@@ -25,6 +25,17 @@ export const ANALYTICS_RELEVANT_EVENT_TYPES: ReadonlySet<string> = new Set([
   'SPRINT_ISSUE_REMOVED',
 ])
 
+export const QA_ANALYTICS_RELEVANT_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'DEFECT_CREATED',
+  'DEFECT_UPDATED',
+  'DEFECT_STATUS_CHANGED',
+  'DEFECT_ASSIGNEE_CHANGED',
+  'DEFECT_QA_OWNER_CHANGED',
+  'DEFECT_DUPLICATED',
+  'DEFECT_ARCHIVED',
+  'DEFECT_RESTORED',
+])
+
 /**
  * Coalesces bursts of domain events per (workspaceId, projectId) and delays
  * analytics query invalidation slightly to account for asynchronous RabbitMQ
@@ -53,6 +64,23 @@ export class AnalyticsInvalidationScheduler {
     const timer = setTimeout(() => {
       this.timers.delete(key)
       void invalidateProjectAnalyticsQueries(this.invalidator, workspaceId, projectId)
+    }, this.delayMs)
+
+    this.timers.set(key, timer)
+  }
+
+  scheduleQa(workspaceId: string): void {
+    const key = `qa:${workspaceId}`
+    const existing = this.timers.get(key)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+    }
+
+    const timer = setTimeout(() => {
+      this.timers.delete(key)
+      void this.invalidator.invalidateQueries({
+        queryKey: ['qa-analytics', workspaceId],
+      })
     }, this.delayMs)
 
     this.timers.set(key, timer)

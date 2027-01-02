@@ -1,3 +1,4 @@
+import { defectKeys } from '../../defects/lib/defect-query-keys.ts'
 import { githubKeys } from '../../github/lib/github-query-keys.ts'
 import {
   issueActivityKeys,
@@ -10,6 +11,7 @@ import { sprintKeys } from '../../sprints/lib/sprint-query-keys.ts'
 import { workspaceKeys } from '../../workspace/lib/workspace-query-keys.ts'
 import {
   ANALYTICS_RELEVANT_EVENT_TYPES,
+  QA_ANALYTICS_RELEVANT_EVENT_TYPES,
   type AnalyticsInvalidationScheduler,
 } from './analytics-invalidation-scheduler.ts'
 import {
@@ -21,7 +23,9 @@ export interface QueryInvalidator {
   invalidateQueries: (filters: { queryKey: readonly unknown[] }) => Promise<void> | void
 }
 
-export type AnalyticsScheduleTarget = Pick<AnalyticsInvalidationScheduler, 'schedule'>
+export type AnalyticsScheduleTarget = Pick<AnalyticsInvalidationScheduler, 'schedule'> & {
+  scheduleQa?: (workspaceId: string) => void
+}
 
 /**
  * Routes validated workspace WebSocket events to targeted React Query cache invalidations.
@@ -191,6 +195,71 @@ export async function routeWorkspaceEvent(
       break
     }
 
+    case 'DEFECT_CREATED':
+    case 'DEFECT_ARCHIVED':
+    case 'DEFECT_RESTORED': {
+      keysToInvalidate.push(defectKeys.lists(workspaceId))
+      const defectId = extractUuidField(payload, 'defectId')
+      if (defectId) {
+        keysToInvalidate.push(
+          defectKeys.detail(workspaceId, defectId),
+          ['defects', workspaceId, 'activities', defectId],
+        )
+      }
+      break
+    }
+
+    case 'DEFECT_UPDATED':
+    case 'DEFECT_STATUS_CHANGED':
+    case 'DEFECT_ASSIGNEE_CHANGED':
+    case 'DEFECT_QA_OWNER_CHANGED': {
+      keysToInvalidate.push(defectKeys.lists(workspaceId))
+      const defectId = extractUuidField(payload, 'defectId')
+      if (defectId) {
+        keysToInvalidate.push(
+          defectKeys.detail(workspaceId, defectId),
+          ['defects', workspaceId, 'activities', defectId],
+        )
+      }
+      break
+    }
+
+    case 'DEFECT_DUPLICATED': {
+      keysToInvalidate.push(defectKeys.lists(workspaceId))
+      const defectId = extractUuidField(payload, 'defectId')
+      if (defectId) {
+        keysToInvalidate.push(
+          defectKeys.detail(workspaceId, defectId),
+          defectKeys.links(workspaceId, defectId),
+          ['defects', workspaceId, 'activities', defectId],
+        )
+      }
+      break
+    }
+
+    case 'DEFECT_COMMENT_CREATED': {
+      const defectId = extractUuidField(payload, 'defectId')
+      if (defectId) {
+        keysToInvalidate.push(
+          ['defects', workspaceId, 'comments', defectId],
+          ['defects', workspaceId, 'activities', defectId],
+        )
+      }
+      break
+    }
+
+    case 'DEFECT_ATTACHMENT_ADDED':
+    case 'DEFECT_ATTACHMENT_DELETED': {
+      const defectId = extractUuidField(payload, 'defectId')
+      if (defectId) {
+        keysToInvalidate.push(
+          ['defects', workspaceId, 'attachments', defectId],
+          ['defects', workspaceId, 'activities', defectId],
+        )
+      }
+      break
+    }
+
     default:
       // Unknown or deferred event types are safely ignored.
       return
@@ -207,5 +276,9 @@ export async function routeWorkspaceEvent(
     if (projectId) {
       analyticsScheduler.schedule(workspaceId, projectId)
     }
+  }
+
+  if (analyticsScheduler?.scheduleQa && QA_ANALYTICS_RELEVANT_EVENT_TYPES.has(eventType)) {
+    analyticsScheduler.scheduleQa(workspaceId)
   }
 }
