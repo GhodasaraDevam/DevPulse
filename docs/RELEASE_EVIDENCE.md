@@ -238,3 +238,50 @@ See [docs/evidence/README.md](evidence/README.md) for the complete index of rele
 - **Release Status:** **Verified in Production** (CI 6/6 passed; controlled production migration, E2E smoke test, and soft-archival verification passed; evidence recordings pending local attachment).
 - **Verification Date:** `2026-12-26`
 - **Production Release Commit:** `eb821f6`
+
+---
+
+## 14. Post-Release Hardening & Local Integrated Verification (2027-01-02)
+
+### Merged Follow-Up PRs on `main` (HEAD `2341c5f607fcc9286f1c3904c00c552b9b1987ab`)
+
+| PR | Merge Commit | Scope | Verified CI Evidence |
+| --- | --- | --- | --- |
+| [PR #2](https://github.com/GhodasaraDevam/DevPulse/pull/2) | `c00c1b6` | Production Release Evidence Package (docs only) | `DevPulse CI #19` — 6/6 passed |
+| [PR #3](https://github.com/GhodasaraDevam/DevPulse/pull/3) | `0086fc2` | Analytics defect projection rebuild & reconciliation (no migration) | `DevPulse CI #21` — 6/6 passed (`75 passed, 0 skipped, 0 failed` on dual PG 17.12 + RMQ 4.4.2) |
+| [PR #5](https://github.com/GhodasaraDevam/DevPulse/pull/5) | `bd20556` | Backend `WorkspaceRoutingResolver` routing for all 11 `DEFECT_*` domain events | `DevPulse CI #24` — 6/6 passed (Surefire `226/226` passed on PR #5 head `fb79c40`) |
+| [PR #4](https://github.com/GhodasaraDevam/DevPulse/pull/4) | `2341c5f` | Frontend QA page component tests & defect WebSocket invalidation | `DevPulse CI #25` — 6/6 passed (Vitest `8/8` files, `28/28` tests, ESLint, `tsc -b`, Vite build) |
+
+### Local API & Recovery Verification (`localhost` Only — No Production Changes)
+
+- **Dedicated test workspace:** `35696725-017b-4427-9915-a3684c06251c` (`E2E QA Defect Verification 20270102234438`), project `E2EQA` (`b0016e34-fcfa-4005-8f7e-05d88d125036`), defect **`E2EQA-DEF-1`** (`6433e039-e6ce-4faa-9b86-e88a085b0b3d`).
+- **API Verification (`PASS` — 15/15 core checks):**
+  - Account registration (`201, 201`), workspace/project creation (`201, 201`), member + `DEVELOPER` QA role setup (`201, 200`).
+  - Defect creation (`201`) and cross-account read (`200`).
+  - Full lifecycle transitions: `NEW → TRIAGED → IN_PROGRESS → RESOLVED → VERIFIED → CLOSED` (all `200`).
+  - Direct `RESOLVED → CLOSED` blocked (`409 Conflict`).
+  - `DEVELOPER` self-verification `RESOLVED → VERIFIED` blocked (`403 Forbidden`).
+  - Immutable audit history intact (`200`, `6` rows).
+  - Cross-workspace outsider access blocked (`404 Not Found`).
+  - Soft archival via normal API (`200`, `archived=true`).
+- **Local Analytics Migration (`localhost:5433` only):**
+  - Upgraded `analytics` schema from `0003_ordering_handoff` to `0004_qa_defect_projections (head)`.
+  - Verified both tables (`analytics.defects`, `analytics.defect_status_history`) and all 7 explicit indexes (+ 3 PK/unique indexes).
+- **Analytics Projection Recovery (`PASS`):**
+  - Rebuild run `b0309a71-1f89-49f1-9aea-2b64130d2ef1` (`POST /api/v1/analytics/admin/rebuilds`): **`COMPLETED`** (`92 ms`, `workspaces_processed=1`, `projects_processed=1`, `defects_processed=1`, `defect_history_processed=5`).
+  - Reconciliation (`GET /api/v1/analytics/admin/reconciliation?workspace_id=35696725-017b-4427-9915-a3684c06251c`): **`COMPLETED`**, `complete=true`, **`total_discrepancies=0`** (`source_defect_count=1`, `projected_defect_count=1`, `missing_defects=0`, `stale_defects=0`, `archive_mismatches=0`, `status_mismatches=0`, `workspace_mismatches=0`, `orphaned_defects=0`, `history_mismatches=0`).
+  - Active QA summary (`calculate_qa_defect_summary`): **`total_defects=0`**, `open=0`, `resolved_or_closed=0` (archived defect excluded).
+- **Outstanding Local DLQ Status (`devpulse.analytics.dlq`):**
+  - **47 total messages** remain in `devpulse.analytics.dlq` (`40` pre-existing older dev messages + `7` `DEFECT_*` messages generated before the local `0004` migration was applied).
+  - No DLQ messages were purged, acknowledged, deleted, or manually replayed. Recovery of the E2E workspace projection was performed via the supported authoritative rebuild workflow (`b0309a71-1f89-49f1-9aea-2b64130d2ef1`); the 40 older messages were **not** claimed as recovered.
+
+### Distinction: API / STOMP Verification vs. Visual Browser UI
+
+| Check | Status | Reason |
+| --- | --- | --- |
+| Local backend API lifecycle, RBAC, audit, isolation, archival | **PASS** | Verified live against local backend (`PID 50896` on `:8080`). |
+| Local analytics migration, rebuild & reconciliation | **PASS** | Verified live against local PostgreSQL `:5433` (`0` discrepancies). |
+| Comment regression (`content` + `internal`) & internal comment RBAC | **PASS** | Fresh Option A accounts (`workspace_id=7b0b2861-7aee-49fe-8e53-5cee8cdbe688`, defect `E2ES-DEF-1`): public comment (`201`), internal QA comment (`201`), `DEVELOPER` internal comment blocked (`403`), activity history includes `DEFECT_CREATED`, `COMMENT_ADDED` ×2, `DEFECT_ARCHIVED`. |
+| Dual-session live STOMP over WebSocket (`ws://localhost:8080/ws`) | **PASS** | Both sessions connected (`CONNECTED`), received live `WORKSPACE_CREATED`, `PROJECT_CREATED`, `DEFECT_CREATED`, `DEFECT_COMMENT_CREATED` ×2 broadcasts; cross-workspace subscription rejected (`ERROR` frame); reconnected Session B received live `DEFECT_ARCHIVED`. Analytics live consumer processed events cleanly (`processed=6`, `dup=0`, **zero new DLQ events** — count remained `7` from pre-migration run), `/qa/summary` returned `total_defects=0` (archived), `/reconciliation` returned `total_discrepancies=0`. |
+| Visual two-tab Chrome React UI verification | **NOT RUN** | Backend STOMP protocol & frontend React Query invalidation unit tests (`defect-realtime.test.ts`, 5/5) are both verified independently; visual two-tab Chrome UI run was not executed in this closure pass. |
+| Production browser verification of PR #3/#4/#5 | **NOT CLAIMED** | Local verification only (`localhost:5433` / `:8080` / `:8000`). |
