@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import Settings
 from core.metrics import AnalyticsMetrics
 from db.models import (
+    DefectProjection,
+    DefectStatusHistory,
     IssueProjection,
     ProcessedEvent,
     ProjectProjection,
@@ -30,6 +32,10 @@ from db.models import (
     utcnow,
 )
 from db.session import DatabaseManager
+from services.defect_sync_utils import (
+    extract_defect_status_transition,
+    primary_table_exists,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -404,6 +410,14 @@ class AnalyticsRebuildService:
                 await self._stage_issues(p_session, is_pg, run_id, workspace_id, batch_size, watermark)
                 await self._stage_sprints(p_session, is_pg, run_id, workspace_id, batch_size, watermark)
                 await self._stage_sprint_issues(p_session, is_pg, run_id, workspace_id, batch_size, watermark)
+                (
+                    staged_defects,
+                    staged_defect_history,
+                    has_defects_table,
+                    has_defect_activities_table,
+                ) = await self._load_defects_snapshot(
+                    p_session, is_pg, workspace_id, batch_size, watermark
+                )
 
                 if before_cutover_hook is not None:
                     hook_result = before_cutover_hook(run_id, watermark)
@@ -418,10 +432,18 @@ class AnalyticsRebuildService:
                     watermark,
                     snapshot_processed_seq=snapshot_processed_seq,
                     during_cutover_hook=during_cutover_hook,
+                    staged_defects=staged_defects,
+                    staged_defect_history=staged_defect_history,
+                    has_defects_table=has_defects_table,
+                    has_defect_activities_table=has_defect_activities_table,
                 )
 
             self._metrics.record_rebuild("completed", time.monotonic() - started_monotonic)
-            return await self.get_run(run_id)
+            completed_run = await self.get_run(run_id)
+            if has_defects_table:
+                setattr(completed_run, "defects_processed", len(staged_defects))
+                setattr(completed_run, "defect_history_processed", len(staged_defect_history))
+            return completed_run
 
         except Exception as exc:
             error_msg = str(exc)[:2000]
@@ -936,6 +958,152 @@ class AnalyticsRebuildService:
 
         return {ev.aggregate_id for ev in missing_from_snapshot}, True
 
+    async def _load_defects_snapshot(
+        self,
+        p_session: AsyncSession,
+        is_pg: bool,
+        workspace_id: UUID | None,
+        batch_size: int,
+        watermark: datetime,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool, bool]:
+        """Load authoritative defects and status-transition activities inside the REPEATABLE READ snapshot.
+
+        Returns (staged_defects, staged_defect_history, has_defects_table, has_defect_activities_table).
+        """
+        has_defects = await primary_table_exists(
+            p_session, is_pg, self._settings.primary_database_schema, "defects"
+        )
+        if not has_defects:
+            return [], [], False, False
+
+        has_activities = await primary_table_exists(
+            p_session, is_pg, self._settings.primary_database_schema, "defect_activities"
+        )
+        def_tbl = self._tbl("defects", is_pg)
+        da_tbl = self._tbl("defect_activities", is_pg)
+
+        staged_defects: list[dict[str, Any]] = []
+        staged_history: list[dict[str, Any]] = []
+        last_id: Any = None
+
+        while True:
+            clauses: list[str] = []
+            params: dict[str, Any] = {"limit": batch_size}
+            if workspace_id is not None:
+                clauses.append("workspace_id = :ws_id")
+                params["ws_id"] = str(workspace_id) if not is_pg else workspace_id
+            if last_id is not None:
+                clauses.append("id > :last_id")
+                params["last_id"] = last_id
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+            rows = (
+                await p_session.execute(
+                    text(
+                        f"SELECT id, workspace_id, project_id, defect_key, status, severity, "
+                        f"priority, resolution_type, reopen_count, assignee_id, qa_owner_id, "
+                        f"is_archived, created_at, resolved_at, verified_at, closed_at, updated_at "
+                        f"FROM {def_tbl} {where_sql} ORDER BY id ASC LIMIT :limit"
+                    ),
+                    params,
+                )
+            ).mappings().all()
+
+            if not rows:
+                break
+
+            defect_ids = [r["id"] for r in rows]
+            # Backend DomainEventTypes.AGGREGATE_DEFECT is lowercase "defect"
+            seq_map = await self._fetch_aggregate_sequences(p_session, is_pg, "defect", defect_ids)
+
+            status_max_at: dict[UUID, datetime] = {}
+            if has_activities:
+                id_params = list(defect_ids) if is_pg else [str(d) for d in defect_ids]
+                act_rows = (
+                    await p_session.execute(
+                        text(
+                            f"SELECT id, defect_id, actor_id, actor_role_snapshot, "
+                            f"previous_value, new_value, metadata, created_at "
+                            f"FROM {da_tbl} WHERE field_name = 'status' AND defect_id IN :ids "
+                            f"ORDER BY defect_id ASC, created_at ASC, id ASC"
+                        ).bindparams(bindparam("ids", expanding=True)),
+                        {"ids": id_params},
+                    )
+                ).mappings().all()
+
+                row_ws_proj = {
+                    _as_uuid(r["id"]): (_as_uuid(r["workspace_id"]), _as_uuid(r["project_id"]))
+                    for r in rows
+                }
+                for ar in act_rows:
+                    did = _as_uuid(ar["defect_id"])
+                    aid = _as_uuid(ar["id"])
+                    if did is None or aid is None:
+                        continue
+                    transition = extract_defect_status_transition(ar)
+                    if transition is None:
+                        continue
+                    from_status, to_status, res_type = transition
+                    occurred_at = _ensure_utc(ar["created_at"]) or watermark
+                    ws_proj = row_ws_proj.get(did)
+                    if ws_proj is None or ws_proj[0] is None or ws_proj[1] is None:
+                        continue
+                    staged_history.append(
+                        {
+                            "event_id": aid,
+                            "defect_id": did,
+                            "workspace_id": ws_proj[0],
+                            "project_id": ws_proj[1],
+                            "from_status": from_status,
+                            "to_status": to_status,
+                            "resolution_type": res_type,
+                            "changed_by_user_id": _as_uuid(ar["actor_id"]),
+                            "actor_qa_role": ar["actor_role_snapshot"],
+                            "occurred_at": occurred_at,
+                        }
+                    )
+                    prev_max = status_max_at.get(did)
+                    if prev_max is None or occurred_at > prev_max:
+                        status_max_at[did] = occurred_at
+
+            for r in rows:
+                did = _as_uuid(r["id"])
+                if did is None:
+                    continue
+                created_at = _ensure_utc(r["created_at"]) or watermark
+                updated_at = _ensure_utc(r["updated_at"]) or created_at
+                seq_val = seq_map.get(did)
+                staged_defects.append(
+                    {
+                        "defect_id": did,
+                        "workspace_id": _as_uuid(r["workspace_id"]),
+                        "project_id": _as_uuid(r["project_id"]),
+                        "defect_key": r["defect_key"],
+                        "status": r["status"],
+                        "severity": r["severity"],
+                        "priority": r["priority"],
+                        "resolution_type": r["resolution_type"],
+                        "reopen_count": int(r["reopen_count"] or 0),
+                        "assignee_id": _as_uuid(r["assignee_id"]),
+                        "qa_owner_id": _as_uuid(r["qa_owner_id"]),
+                        "is_archived": bool(r["is_archived"]),
+                        "created_at": created_at,
+                        "resolved_at": _ensure_utc(r["resolved_at"]),
+                        "verified_at": _ensure_utc(r["verified_at"]),
+                        "closed_at": _ensure_utc(r["closed_at"]),
+                        "status_updated_at": status_max_at.get(did, created_at),
+                        "last_event_at": updated_at,
+                        "last_event_sequence": seq_val,
+                        "status_updated_sequence": seq_val,
+                    }
+                )
+
+            last_id = rows[-1]["id"]
+            if len(rows) < batch_size:
+                break
+
+        return staged_defects, staged_history, True, has_activities
+
     async def _publish_staging_atomically(
         self,
         p_session: AsyncSession,
@@ -946,6 +1114,10 @@ class AnalyticsRebuildService:
         *,
         snapshot_processed_seq: int | None = None,
         during_cutover_hook: Any | None = None,
+        staged_defects: list[dict[str, Any]] | None = None,
+        staged_defect_history: list[dict[str, Any]] | None = None,
+        has_defects_table: bool = False,
+        has_defect_activities_table: bool = False,
     ) -> None:
         async with self._cutover_lock:
             async with self._db_manager.session_factory() as session:
@@ -982,6 +1154,17 @@ class AnalyticsRebuildService:
                     await self._cutover_sprint_issues(
                         session, run_id, workspace_id, watermark, post_snapshot_aggregates, used_durable_handoff
                     )
+                    if has_defects_table:
+                        await self._cutover_defects(
+                            session,
+                            workspace_id,
+                            watermark,
+                            post_snapshot_aggregates,
+                            used_durable_handoff,
+                            staged_defects or [],
+                            staged_defect_history or [],
+                            has_defect_activities_table=has_defect_activities_table,
+                        )
 
                     await self._delete_staging_rows(session, run_id)
                     run = await session.get(RebuildRun, run_id)
@@ -1377,6 +1560,153 @@ class AnalyticsRebuildService:
                 row.is_active = False
                 row.removed_at = watermark
                 row.last_event_at = watermark
+
+    async def _cutover_defects(
+        self,
+        session: AsyncSession,
+        workspace_id: UUID | None,
+        watermark: datetime,
+        post_snapshot_aggregates: set[UUID],
+        used_durable_handoff: bool,
+        staged_defects: list[dict[str, Any]],
+        staged_defect_history: list[dict[str, Any]],
+        *,
+        has_defect_activities_table: bool,
+    ) -> None:
+        staged_ids = {s["defect_id"] for s in staged_defects}
+        preserved_ids: set[UUID] = set()
+
+        for s in staged_defects:
+            did: UUID = s["defect_id"]
+            existing = await session.get(DefectProjection, did)
+            if existing is None:
+                session.add(
+                    DefectProjection(
+                        defect_id=did,
+                        workspace_id=s["workspace_id"],
+                        project_id=s["project_id"],
+                        defect_key=s["defect_key"],
+                        status=s["status"],
+                        severity=s["severity"],
+                        priority=s["priority"],
+                        resolution_type=s["resolution_type"],
+                        reopen_count=s["reopen_count"],
+                        assignee_id=s["assignee_id"],
+                        qa_owner_id=s["qa_owner_id"],
+                        is_archived=s["is_archived"],
+                        created_at=s["created_at"],
+                        resolved_at=s["resolved_at"],
+                        verified_at=s["verified_at"],
+                        closed_at=s["closed_at"],
+                        status_updated_at=s["status_updated_at"],
+                        last_event_at=s["last_event_at"],
+                        last_event_sequence=s["last_event_sequence"],
+                        status_updated_sequence=s["status_updated_sequence"],
+                    )
+                )
+            elif self._is_preserved_post_snapshot(
+                did,
+                existing.last_event_at,
+                watermark,
+                post_snapshot_aggregates,
+                existing_seq=existing.last_event_sequence,
+                staged_seq=s["last_event_sequence"],
+                used_durable_handoff=used_durable_handoff,
+            ):
+                preserved_ids.add(did)
+            else:
+                existing.workspace_id = s["workspace_id"]
+                existing.project_id = s["project_id"]
+                existing.defect_key = s["defect_key"]
+                existing.status = s["status"]
+                existing.severity = s["severity"]
+                existing.priority = s["priority"]
+                existing.resolution_type = s["resolution_type"]
+                existing.reopen_count = s["reopen_count"]
+                existing.assignee_id = s["assignee_id"]
+                existing.qa_owner_id = s["qa_owner_id"]
+                existing.is_archived = s["is_archived"]
+                existing.created_at = s["created_at"]
+                existing.resolved_at = s["resolved_at"]
+                existing.verified_at = s["verified_at"]
+                existing.closed_at = s["closed_at"]
+                existing.status_updated_at = s["status_updated_at"]
+                existing.last_event_at = s["last_event_at"]
+                if s["last_event_sequence"] is not None:
+                    existing.last_event_sequence = s["last_event_sequence"]
+                    existing.status_updated_sequence = s["status_updated_sequence"]
+
+        # Remove orphaned defect projections (and their history) not present in authoritative snapshot
+        orphan_stmt = select(DefectProjection)
+        if workspace_id is not None:
+            orphan_stmt = orphan_stmt.where(DefectProjection.workspace_id == workspace_id)
+        orphan_ids: list[UUID] = []
+        for row in await session.scalars(orphan_stmt):
+            if row.defect_id not in staged_ids and not self._is_preserved_post_snapshot(
+                row.defect_id,
+                row.last_event_at,
+                watermark,
+                post_snapshot_aggregates,
+                used_durable_handoff=used_durable_handoff,
+            ):
+                orphan_ids.append(row.defect_id)
+
+        if orphan_ids:
+            for i in range(0, len(orphan_ids), 1000):
+                chunk = orphan_ids[i : i + 1000]
+                await session.execute(
+                    delete(DefectStatusHistory).where(DefectStatusHistory.defect_id.in_(chunk))
+                )
+                await session.execute(
+                    delete(DefectProjection).where(DefectProjection.defect_id.in_(chunk))
+                )
+
+        if not has_defect_activities_table:
+            return
+
+        # Rebuild status history atomically & idempotently for non-preserved defects in scope
+        rebuild_hist_ids = [d for d in staged_ids if d not in preserved_ids]
+        for i in range(0, len(rebuild_hist_ids), 1000):
+            chunk = rebuild_hist_ids[i : i + 1000]
+            await session.execute(
+                delete(DefectStatusHistory).where(DefectStatusHistory.defect_id.in_(chunk))
+            )
+        # Also clear any history rows belonging to deleted/absent defects in scope
+        hist_orphan_stmt = select(DefectStatusHistory.defect_id).distinct()
+        if workspace_id is not None:
+            hist_orphan_stmt = hist_orphan_stmt.where(DefectStatusHistory.workspace_id == workspace_id)
+        existing_hist_dids = list(await session.scalars(hist_orphan_stmt))
+        extra_orphan_hist_dids = [
+            did
+            for did in existing_hist_dids
+            if did not in staged_ids and did not in post_snapshot_aggregates and did not in orphan_ids
+        ]
+        for i in range(0, len(extra_orphan_hist_dids), 1000):
+            chunk = extra_orphan_hist_dids[i : i + 1000]
+            await session.execute(
+                delete(DefectStatusHistory).where(DefectStatusHistory.defect_id.in_(chunk))
+            )
+
+        # Insert reconstructed history in exact chronological order (no duplicates)
+        seen_event_ids: set[UUID] = set()
+        for h in staged_defect_history:
+            if h["defect_id"] in preserved_ids or h["event_id"] in seen_event_ids:
+                continue
+            seen_event_ids.add(h["event_id"])
+            session.add(
+                DefectStatusHistory(
+                    event_id=h["event_id"],
+                    defect_id=h["defect_id"],
+                    workspace_id=h["workspace_id"],
+                    project_id=h["project_id"],
+                    from_status=h["from_status"],
+                    to_status=h["to_status"],
+                    resolution_type=h["resolution_type"],
+                    changed_by_user_id=h["changed_by_user_id"],
+                    actor_qa_role=h["actor_qa_role"],
+                    occurred_at=h["occurred_at"],
+                )
+            )
 
     async def _delete_staging_rows(self, session: AsyncSession, run_id: UUID) -> None:
         for model in (

@@ -43,6 +43,8 @@ class RebuildRunResponse(BaseModel):
     issues_processed: int
     sprints_processed: int
     sprint_issues_processed: int
+    defects_processed: int | None = None
+    defect_history_processed: int | None = None
     last_error: str | None
 
 
@@ -62,6 +64,8 @@ def _to_rebuild_response(run: RebuildRun) -> RebuildRunResponse:
         issues_processed=run.issues_processed,
         sprints_processed=run.sprints_processed,
         sprint_issues_processed=run.sprint_issues_processed,
+        defects_processed=getattr(run, "defects_processed", None),
+        defect_history_processed=getattr(run, "defect_history_processed", None),
         last_error=run.last_error,
     )
 
