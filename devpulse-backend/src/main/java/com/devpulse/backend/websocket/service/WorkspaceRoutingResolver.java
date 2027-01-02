@@ -1,5 +1,8 @@
 package com.devpulse.backend.websocket.service;
 
+import com.devpulse.backend.defect.repository.DefectAttachmentRepository;
+import com.devpulse.backend.defect.repository.DefectCommentRepository;
+import com.devpulse.backend.defect.repository.DefectRepository;
 import com.devpulse.backend.issue.attachment.repository.IssueAttachmentRepository;
 import com.devpulse.backend.issue.comment.repository.IssueCommentRepository;
 import com.devpulse.backend.issue.repository.IssueRepository;
@@ -49,7 +52,18 @@ public class WorkspaceRoutingResolver {
             DomainEventTypes.ISSUE_ATTACHMENT_DELETED,
             DomainEventTypes.GITHUB_REPOSITORY_CONNECTED,
             DomainEventTypes.GITHUB_REPOSITORY_DISCONNECTED,
-            DomainEventTypes.GITHUB_ISSUE_REFERENCED
+            DomainEventTypes.GITHUB_ISSUE_REFERENCED,
+            DomainEventTypes.DEFECT_CREATED,
+            DomainEventTypes.DEFECT_UPDATED,
+            DomainEventTypes.DEFECT_STATUS_CHANGED,
+            DomainEventTypes.DEFECT_ASSIGNEE_CHANGED,
+            DomainEventTypes.DEFECT_QA_OWNER_CHANGED,
+            DomainEventTypes.DEFECT_DUPLICATED,
+            DomainEventTypes.DEFECT_ARCHIVED,
+            DomainEventTypes.DEFECT_RESTORED,
+            DomainEventTypes.DEFECT_COMMENT_CREATED,
+            DomainEventTypes.DEFECT_ATTACHMENT_ADDED,
+            DomainEventTypes.DEFECT_ATTACHMENT_DELETED
     );
 
     private final ProjectRepository projectRepository;
@@ -57,19 +71,28 @@ public class WorkspaceRoutingResolver {
     private final SprintRepository sprintRepository;
     private final IssueCommentRepository commentRepository;
     private final IssueAttachmentRepository attachmentRepository;
+    private final DefectRepository defectRepository;
+    private final DefectCommentRepository defectCommentRepository;
+    private final DefectAttachmentRepository defectAttachmentRepository;
 
     public WorkspaceRoutingResolver(
             ProjectRepository projectRepository,
             IssueRepository issueRepository,
             SprintRepository sprintRepository,
             IssueCommentRepository commentRepository,
-            IssueAttachmentRepository attachmentRepository
+            IssueAttachmentRepository attachmentRepository,
+            DefectRepository defectRepository,
+            DefectCommentRepository defectCommentRepository,
+            DefectAttachmentRepository defectAttachmentRepository
     ) {
         this.projectRepository = projectRepository;
         this.issueRepository = issueRepository;
         this.sprintRepository = sprintRepository;
         this.commentRepository = commentRepository;
         this.attachmentRepository = attachmentRepository;
+        this.defectRepository = defectRepository;
+        this.defectCommentRepository = defectCommentRepository;
+        this.defectAttachmentRepository = defectAttachmentRepository;
     }
 
     @Transactional(readOnly = true)
@@ -106,6 +129,15 @@ public class WorkspaceRoutingResolver {
                     .orElseGet(() -> extractWorkspaceIdFromPayload(payload, envelope.eventType()));
             case DomainEventTypes.AGGREGATE_ISSUE_ATTACHMENT -> attachmentRepository.findById(aggregateId)
                     .map(attachment -> attachment.getIssue().getProject().getWorkspace().getId())
+                    .orElseGet(() -> extractWorkspaceIdFromPayload(payload, envelope.eventType()));
+            case DomainEventTypes.AGGREGATE_DEFECT -> defectRepository.findById(aggregateId)
+                    .map(defect -> defect.getWorkspace().getId())
+                    .orElseGet(() -> extractWorkspaceIdFromPayload(payload, envelope.eventType()));
+            case DomainEventTypes.AGGREGATE_DEFECT_COMMENT -> defectCommentRepository.findById(aggregateId)
+                    .map(comment -> comment.getDefect().getWorkspace().getId())
+                    .orElseGet(() -> extractWorkspaceIdFromPayload(payload, envelope.eventType()));
+            case DomainEventTypes.AGGREGATE_DEFECT_ATTACHMENT -> defectAttachmentRepository.findById(aggregateId)
+                    .map(attachment -> attachment.getDefect().getWorkspace().getId())
                     .orElseGet(() -> extractWorkspaceIdFromPayload(payload, envelope.eventType()));
             case DomainEventTypes.AGGREGATE_GITHUB_REPOSITORY -> extractWorkspaceIdFromPayload(payload, envelope.eventType());
             default -> throw new AmqpRejectAndDontRequeueException(
